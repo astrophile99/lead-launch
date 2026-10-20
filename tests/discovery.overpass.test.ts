@@ -397,6 +397,11 @@ describe("Overpass query construction", () => {
     expect(resultBudget(2)).toBe(25);
     expect(resultBudget(50)).toBe(150);
     expect(resultBudget(200)).toBe(200);
+    // A website filter throws most candidates away - only 10-35% of OSM
+    // business records carry a website tag - so the pool has to be deeper or
+    // the run returns a fraction of what was asked for.
+    expect(resultBudget(20, true)).toBe(100);
+    expect(resultBudget(20, false)).toBe(60);
   });
 
   it("maps every category the wizard offers", async () => {

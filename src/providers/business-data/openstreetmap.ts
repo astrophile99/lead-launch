@@ -183,8 +183,14 @@ export function areaPlans(query: Pick<DiscoveryQuery, "city" | "area">): AreaPla
  * discard candidates: asking for 2 and receiving 2 dentists who both have
  * sites would otherwise return nothing at all.
  */
-export function resultBudget(limit: number): number {
-  return Math.min(Math.max(limit * 3, 25), 200);
+export function resultBudget(limit: number, discardsMost = false): number {
+  // Five times rather than three when a website filter is on, because most
+  // candidates will be thrown away: measured against taginfo, only 10-35% of
+  // business records carry a website tag at all (shop=hairdresser 9.5%,
+  // craft=plumber 34.2%). Asking for three times the target and keeping a
+  // fifth of it returns well under what was asked for.
+  const multiplier = discardsMost ? 5 : 3;
+  return Math.min(Math.max(limit * multiplier, 25), 200);
 }
 
 export function buildQuery(
@@ -192,6 +198,7 @@ export function buildQuery(
   filters: string[],
   limit: number,
   timeoutSeconds = 25,
+  discardsMost = false,
 ): string {
   const clause =
     plan.mode === "exact"
@@ -213,7 +220,7 @@ export function buildQuery(
     "(",
     ...filters.map((f) => `  nwr${f}(area.searchArea);`),
     ");",
-    `out center ${resultBudget(limit)};`,
+    `out center ${resultBudget(limit, discardsMost)};`,
   ].join("\n");
 }
 
@@ -289,12 +296,15 @@ export class OpenStreetMapProvider implements BusinessDataProvider {
     const failedEndpoints = new Set<string>();
 
     for (const plan of plans) {
-      const outcome = await runOverpassQuery(buildQuery(plan, filters, query.limit), {
-        label: `${query.category}/${plan.name}/${plan.mode}`,
-        deadlineAt,
-        preferEndpoint,
-        failedEndpoints,
-      });
+      const outcome = await runOverpassQuery(
+        buildQuery(plan, filters, query.limit, 25, query.websiteFilter !== "any"),
+        {
+          label: `${query.category}/${plan.name}/${plan.mode}`,
+          deadlineAt,
+          preferEndpoint,
+          failedEndpoints,
+        },
+      );
 
       host = outcome.host;
       used = plan;
