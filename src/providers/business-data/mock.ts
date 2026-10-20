@@ -281,6 +281,7 @@ export class MockBusinessDataProvider implements BusinessDataProvider {
   readonly id = "mock";
   readonly label = "Mock discovery (demo data)";
   readonly isMock = true;
+  readonly reputationFilters = true;
 
   isConfigured(): boolean {
     return true;

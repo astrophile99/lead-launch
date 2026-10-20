@@ -72,7 +72,59 @@ const CATEGORY_TAGS: { match: RegExp; filters: string[] }[] = [
   { match: /pharmacy|chemist/i, filters: ['["amenity"="pharmacy"]'] },
   { match: /optic|eye/i, filters: ['["shop"="optician"]'] },
   { match: /photograph/i, filters: ['["shop"="photo"]', '["craft"="photographer"]'] },
+
+  // Added after a run of empty campaigns traced back to here. Six of the
+  // fifteen categories the wizard offers matched nothing above, so they fell
+  // through to the name search below - the slowest query shape and the one
+  // that finds least. "Construction & Trades, Surat" returned zero twice
+  // before anyone looked at why.
+  { match: /interior|decorat|furnish/i, filters: ['["shop"="interior_decoration"]', '["shop"="furniture"]'] },
+  {
+    match: /construction|contractor|builder|civil work|trades/i,
+    filters: [
+      '["office"="construction_company"]',
+      '["craft"="builder"]',
+      '["craft"="plumber"]',
+      '["craft"="electrician"]',
+      '["craft"="carpenter"]',
+    ],
+  },
+  {
+    match: /automotive|auto service|car dealer|vehicle/i,
+    filters: ['["shop"="car"]', '["shop"="car_repair"]', '["shop"="car_parts"]', '["shop"="tyres"]'],
+  },
+  {
+    match: /hospitality|resort|guest house|boutique hotel/i,
+    filters: ['["tourism"="hotel"]', '["tourism"="guest_house"]', '["tourism"="apartment"]', '["tourism"="hostel"]'],
+  },
+  // Deliberately a curated list rather than a bare ["shop"] filter, which
+  // would pull every shop in the area and time the query out.
+  {
+    match: /local retail|retail|boutique|storefront/i,
+    filters: [
+      '["shop"="clothes"]',
+      '["shop"="shoes"]',
+      '["shop"="jewelry"]',
+      '["shop"="electronics"]',
+      '["shop"="furniture"]',
+      '["shop"="florist"]',
+      '["shop"="gift"]',
+      '["shop"="sports"]',
+    ],
+  },
 ];
+
+/**
+ * Whether this category maps to real OSM tags.
+ *
+ * "General Local Business" is the one preset with no honest answer here: OSM
+ * has no tag for "a business", and the only query that would match everything
+ * is the one that times out. The wizard warns rather than letting it run into
+ * a name search that will come back empty.
+ */
+export function mapsToOsmTags(category: string): boolean {
+  return CATEGORY_TAGS.some((entry) => entry.match.test(category));
+}
 
 /** Falls back to a name search when the category is not one we know a tag for. */
 export function filtersFor(category: string): { filters: string[]; exact: boolean } {
@@ -169,12 +221,19 @@ export class OpenStreetMapProvider implements BusinessDataProvider {
   readonly id = "openstreetmap";
   readonly label = "OpenStreetMap (free)";
   readonly isMock = false;
+  // OSM has no ratings and no review counts, so a reputation
+  // threshold here could only ever filter everything out.
+  readonly reputationFilters = false;
   /** ODbL is a condition of use, so this travels with the data. */
   readonly attribution = OSM_ATTRIBUTION;
 
   isConfigured(): boolean {
     // No key exists to configure. That is the point of this layer.
     return true;
+  }
+
+  canSearchCategory(category: string): boolean {
+    return mapsToOsmTags(category);
   }
 
   health(): ProviderHealth {

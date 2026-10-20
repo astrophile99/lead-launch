@@ -31,7 +31,16 @@ const STEPS = [
 
 type StepId = (typeof STEPS)[number]["id"];
 
-export type ProviderChoice = { id: string; label: string; isMock: boolean; configured: boolean };
+export type ProviderChoice = {
+  id: string;
+  label: string;
+  isMock: boolean;
+  configured: boolean;
+  /** minRating / minReviews do something against this source. */
+  reputationFilters: boolean;
+  /** Preset categories this source has no structured way to search. */
+  unsupportedCategories: string[];
+};
 
 type Form = {
   category: string;
@@ -136,6 +145,14 @@ export function CampaignWizard({
 
   const index = STEPS.findIndex((s) => s.id === step);
   const provider = providers.find((p) => p.id === providerId);
+  // A source that carries no ratings cannot honour a rating threshold, so the
+  // wizard disables those inputs instead of accepting a number and ignoring it.
+  const reputationFilters = provider?.reputationFilters ?? true;
+  // Empty unless the chosen source has no structured way to search the chosen
+  // category, in which case the run would quietly return little or nothing.
+  const categoryUnsupported = Boolean(
+    provider?.unsupportedCategories?.includes(form.category),
+  );
 
   function goto(next: StepId) {
     setError(null);
@@ -321,31 +338,53 @@ export function CampaignWizard({
               Tighter filters mean fewer, better prospects — not a longer wait.
             </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <Field label="Minimum rating" htmlFor="w-rating" hint="Leave blank for any.">
+              <Field
+                label="Minimum rating"
+                htmlFor="w-rating"
+                hint={
+                  reputationFilters
+                    ? "Leave blank for any."
+                    : `${provider?.label ?? "This source"} has no ratings.`
+                }
+              >
                 <Input
                   id="w-rating"
                   type="number"
                   step="0.1"
                   min={0}
                   max={5}
-                  placeholder="Any"
-                  value={form.minRating}
+                  placeholder={reputationFilters ? "Any" : "Not available"}
+                  disabled={!reputationFilters}
+                  value={reputationFilters ? form.minRating : ""}
                   onChange={(e) => set("minRating", e.target.value)}
                 />
               </Field>
 
-              <Field label="Minimum reviews" htmlFor="w-reviews" hint="Proxy for established demand.">
+              <Field
+                label="Minimum reviews"
+                htmlFor="w-reviews"
+                hint={
+                  reputationFilters
+                    ? "Proxy for established demand."
+                    : `${provider?.label ?? "This source"} has no review counts.`
+                }
+              >
                 <Input
                   id="w-reviews"
                   type="number"
                   min={0}
-                  placeholder="Any"
-                  value={form.minReviews}
+                  placeholder={reputationFilters ? "Any" : "Not available"}
+                  disabled={!reputationFilters}
+                  value={reputationFilters ? form.minReviews : ""}
                   onChange={(e) => set("minReviews", e.target.value)}
                 />
               </Field>
 
-              <Field label="Website status" htmlFor="w-website">
+              <Field
+                label="Website status"
+                htmlFor="w-website"
+                hint="Whether a site exists. How good it is is a question for the audit — filter on that in Prospects."
+              >
                 <Select
                   id="w-website"
                   value={form.websiteFilter}
@@ -353,8 +392,7 @@ export function CampaignWizard({
                 >
                   <option value="any">Any</option>
                   <option value="none">No website</option>
-                  <option value="poor">Poor website</option>
-                  <option value="good">Good website</option>
+                  <option value="good">Has a website</option>
                 </Select>
               </Field>
 
@@ -534,6 +572,18 @@ export function CampaignWizard({
                 </p>
               </div>
             </div>
+
+            {categoryUnsupported ? (
+              <InfoNote tone="warn">
+                <strong className="font-semibold">
+                  {provider?.label} cannot search for “{form.category}”.
+                </strong>{" "}
+                It matches businesses by map tags, and this category has none — the run
+                would fall back to matching the words in a business&apos;s name, which
+                usually returns nothing. Pick a more specific category, or switch the
+                source on the previous step to one that takes a plain-text search.
+              </InfoNote>
+            ) : null}
 
             <div className="border border-line rounded-md p-3">
               <div className="flex items-baseline gap-2 mb-2">

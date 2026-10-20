@@ -399,6 +399,26 @@ describe("Overpass query construction", () => {
     expect(resultBudget(200)).toBe(200);
   });
 
+  it("maps every category the wizard offers", async () => {
+    // Five of the fourteen presets matched no tag and fell through to the name
+    // search, which is why "Construction & Trades, Surat" returned zero twice.
+    // The wizard is a fixed list, so every option in it must map to real tags
+    // or the campaign is dead before it starts. Adding a fourteenth-and-a-half
+    // category without a tag should fail here rather than in a user's results.
+    const { INDUSTRIES } = await import("@/config/industries");
+    const { mapsToOsmTags } = await import("@/providers/business-data/openstreetmap");
+
+    const unmapped = INDUSTRIES.filter((i) => !mapsToOsmTags(i.label)).map((i) => i.label);
+    expect(unmapped).toEqual([]);
+  });
+
+  it("declares whether a reputation threshold means anything", async () => {
+    const { findBusinessDataProvider } = await import("@/providers/business-data");
+    // OSM carries no ratings, so offering the filter would be offering nothing.
+    expect(findBusinessDataProvider("openstreetmap")?.reputationFilters).toBe(false);
+    expect(findBusinessDataProvider("google-places")?.reputationFilters).toBe(true);
+  });
+
   it("maps known categories to tags and says so when it cannot", () => {
     expect(filtersFor("Dental").exact).toBe(true);
     expect(filtersFor("Dental").filters.join()).toContain("dentist");

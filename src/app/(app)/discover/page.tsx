@@ -4,6 +4,7 @@ import { getWorkspaceContext } from "@/db/workspace";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { listBusinessDataProviders } from "@/providers/business-data";
 import { resolveRoute } from "@/providers/ai/router";
+import { INDUSTRIES } from "@/config/industries";
 import { CampaignWizard, type ProviderChoice } from "@/components/features/CampaignWizard";
 import {
   Badge,
@@ -45,6 +46,12 @@ export default async function DiscoverPage() {
     label: p.label,
     isMock: p.isMock,
     configured: p.isConfigured(),
+    reputationFilters: p.reputationFilters,
+    // Worked out here, on the server, so the wizard can warn before the run
+    // rather than leaving the explanation in the result notes afterwards.
+    unsupportedCategories: INDUSTRIES.filter(
+      (i) => p.canSearchCategory != null && !p.canSearchCategory(i.label),
+    ).map((i) => i.label),
   }));
 
   return (

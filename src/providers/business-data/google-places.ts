@@ -71,6 +71,7 @@ export class GooglePlacesProvider implements BusinessDataProvider {
   readonly id = "google-places";
   readonly label = "Google Places API";
   readonly isMock = false;
+  readonly reputationFilters = true;
 
   isConfigured(): boolean {
     return Boolean(appConfig.businessData.googlePlaces);
