@@ -1,4 +1,5 @@
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fail, ok, paging } from "@/lib/api";
 import { listProspects, parseFilters } from "@/services/prospects";
 import type { ProspectSort } from "@/services/prospects";
@@ -21,7 +22,8 @@ const SORTS: ProspectSort[] = [
  */
 export async function GET(request: Request) {
   try {
-    const { workspaceId } = await getWorkspaceContext();
+    const ctx = await getWorkspaceContext();
+    const { workspaceId } = ctx;
     const url = new URL(request.url);
     const { page, pageSize } = paging(url);
 
@@ -32,7 +34,7 @@ export async function GET(request: Request) {
       : "opportunity";
 
     const result = await listProspects(workspaceId, { filters, sort, page, pageSize });
-    return ok(result);
+    return ok(forViewer(ctx, result));
   } catch (e) {
     return fail(e);
   }

@@ -93,6 +93,26 @@ export const appConfig = {
     googleOAuthEnabled: bool("AUTH_GOOGLE_ENABLED", false),
   },
 
+  /**
+   * Guest access: a visitor with no account may open one workspace, read-only,
+   * with contact details withheld. Off unless explicitly enabled - an app that
+   * holds leads should not grow a public door by default.
+   *
+   * Unrelated to `mode` above. `APP_MODE=demo` mocks the providers; this lets
+   * someone in without signing in. See src/config/guest.ts.
+   */
+  guest: {
+    enabled: bool("GUEST_MODE", false),
+    /**
+     * The one workspace a guest can see. Point it at a workspace that holds
+     * sample records (`npm run db:seed-demo` creates one), never at the
+     * workspace you work in: redaction hides contact details, not names.
+     */
+    workspaceSlug: env("GUEST_WORKSPACE_SLUG") ?? "demo",
+    /** Where "Get access" sends a guest. Falls back to the sign-in screen. */
+    ctaUrl: env("GUEST_CTA_URL"),
+  },
+
   security: {
     /**
      * AES-256-GCM key protecting OAuth tokens at rest. Base64 32 bytes, or any

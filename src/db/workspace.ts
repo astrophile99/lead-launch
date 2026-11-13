@@ -1,4 +1,7 @@
+import { cookies } from "next/headers";
 import { cache } from "react";
+import { appConfig } from "@/config/app";
+import { GUEST_COOKIE, GUEST_USER_ID } from "@/config/guest";
 import { prisma } from "@/db/client";
 import { AppError } from "@/lib/errors";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -11,6 +14,11 @@ export type WorkspaceContext = {
   /** Carried here so the chrome does not need a second query for it. */
   userEmail: string;
   role: "owner" | "member" | "viewer";
+  /**
+   * True for a visitor with no account, let into the guest workspace. Always a
+   * `viewer`. Contact details are withheld from a guest - see src/lib/guest.ts.
+   */
+  guest: boolean;
 };
 
 /**
@@ -41,6 +49,12 @@ export const getWorkspaceContext = cache(async function getWorkspaceContext(): P
   const authUserId = claimsError ? null : claimsData?.claims?.sub;
 
   if (!authUserId) {
+    // No account. A guest is admitted only as a fallback: a real session
+    // always wins, so a leftover guest cookie can never downgrade or redirect
+    // a signed-in user.
+    const guest = await resolveGuestContext();
+    if (guest) return guest;
+
     throw new AppError({
       kind: "forbidden",
       message: "You must be signed in to access Lead → Launch.",
@@ -78,11 +92,52 @@ export const getWorkspaceContext = cache(async function getWorkspaceContext(): P
     userName: user.name,
     userEmail: user.email,
     role: user.role as WorkspaceContext["role"],
+    guest: false,
   };
 });
 
+/**
+ * The guest fallback. Returns null - and the caller then fails closed - unless
+ * all three hold: the deployment enabled guest access, this browser asked for
+ * it, and the configured guest workspace exists.
+ *
+ * The cookie is not signed, and does not need to be. It carries no identity
+ * and selects nothing: the workspace comes from server configuration, the role
+ * is fixed at viewer, and anyone can obtain the same cookie by pressing the
+ * button on the sign-in screen. Forging it grants exactly what asking does.
+ */
+async function resolveGuestContext(): Promise<WorkspaceContext | null> {
+  if (!appConfig.guest.enabled) return null;
+
+  const cookieStore = await cookies();
+  if (cookieStore.get(GUEST_COOKIE)?.value !== "1") return null;
+
+  const workspace = await prisma.workspace.findUnique({
+    where: { slug: appConfig.guest.workspaceSlug },
+    select: { id: true, name: true },
+  });
+  if (!workspace) return null;
+
+  return {
+    workspaceId: workspace.id,
+    workspaceName: workspace.name,
+    userId: GUEST_USER_ID,
+    userName: "Guest",
+    userEmail: "",
+    role: "viewer",
+    guest: true,
+  };
+}
+
 /** Throws unless the context may mutate data. */
 export function assertCanWrite(ctx: WorkspaceContext): void {
+  if (ctx.guest) {
+    throw new AppError({
+      kind: "forbidden",
+      message: "The demo is read-only.",
+      remedy: "Sign in to your own workspace to run this for real.",
+    });
+  }
   if (ctx.role === "viewer") {
     throw new AppError({
       kind: "invalid-input",

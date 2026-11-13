@@ -263,7 +263,7 @@ export async function runCampaign(
       type: "campaign.completed",
       title: `${campaign.name}: ${discovered} prospects`,
       body: provider.isMock
-        ? "Demo data — no external service was called."
+        ? "Mock data — no external service was called."
         : `Discovered via ${provider.label}.`,
       level: discovered > 0 ? "success" : "warning",
       link: `/discover/${campaignId}`,

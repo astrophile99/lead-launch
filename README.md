@@ -292,6 +292,34 @@ the app refuses to store a token at all** rather than falling back to plaintext.
   moment this runs more than one replica. That is a change confined to
   `src/lib/rate-limit.ts`.
 
+## The guest demo
+
+A visitor can open the product without an account. It is off by default.
+
+```bash
+npm run db:seed-demo   # creates the sample workspace
+GUEST_MODE=true        # then enable it on the deployment
+```
+
+What a guest gets is one workspace, read-only:
+
+- **Sample businesses only.** `prisma/seed-demo.ts` writes fourteen fictional
+  businesses on reserved `.example` domains and calls no provider. Their scores
+  come from the production scorer run on that sample input, and every row is
+  marked mock.
+- **Contact details withheld.** Phone, email, website, address and social
+  profiles are replaced on the server before the response is built, so there is
+  nothing to recover in the browser.
+- **Nothing runs.** Every mutation is refused with a reason. Exports, ZIP
+  downloads and site previews are refused too.
+
+`GUEST_CTA_URL` points the banner's "Get access" button at a checkout or
+contact page. Without it the button reads "Sign in".
+
+"Demo" in the interface means this guest workspace. `APP_MODE=demo` is a
+different thing — it selects mock providers — and the interface calls that
+"Mock providers" so the two are not confused.
+
 ## Cost and budget
 
 Token counts come from provider responses and are real. Money is computed only

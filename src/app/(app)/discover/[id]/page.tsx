@@ -2,8 +2,9 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fromJson } from "@/lib/json";
-import { formatDateTime, formatNumber } from "@/lib/utils";
+import { formatDateTime, formatNumber, hostOf } from "@/lib/utils";
 import {
   Badge,
   EmptyState,
@@ -25,9 +26,10 @@ export const dynamic = "force-dynamic";
 
 export default async function CampaignPage({ params }: PageProps<"/discover/[id]">) {
   const { id } = await params;
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
-  const campaign = await prisma.campaign.findFirst({
+  const campaignRow = await prisma.campaign.findFirst({
     where: { id, workspaceId },
     include: {
       prospects: {
@@ -36,7 +38,8 @@ export default async function CampaignPage({ params }: PageProps<"/discover/[id]
       },
     },
   });
-  if (!campaign) notFound();
+  if (!campaignRow) notFound();
+  const campaign = forViewer(ctx, campaignRow);
 
   const error = fromJson<{ message: string; remedy: string } | null>(campaign.error, null);
 
@@ -120,7 +123,7 @@ export default async function CampaignPage({ params }: PageProps<"/discover/[id]
                   <Td className="tabular text-right">{p.business.reviewCount ?? "—"}</Td>
                   <Td className="max-w-56 truncate">
                     {p.business.website ? (
-                      <span className="text-ink-3">{new URL(p.business.website).hostname}</span>
+                      <span className="text-ink-3">{hostOf(p.business.website) ?? p.business.website}</span>
                     ) : (
                       <Badge tone="danger">None</Badge>
                     )}

@@ -75,7 +75,7 @@ export function CampaignForm({
     <Panel>
       <PanelHeader
         title="Launch a campaign"
-        hint={`Discovery runs through ${providerLabel}${isMock ? " — results are demo data and are labelled as such." : "."}`}
+        hint={`Discovery runs through ${providerLabel}${isMock ? " — results are mock data and are labelled as such." : "."}`}
       />
       <form onSubmit={submit} className="p-4 grid gap-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

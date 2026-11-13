@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fromJson } from "@/lib/json";
 import {
   listProspects,
@@ -26,7 +27,8 @@ const SORTS: ProspectSort[] = [
 
 export default async function ProspectsPage({ searchParams }: PageProps<"/prospects">) {
   const sp = await searchParams;
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
   const filters = parseFilters(sp);
   const one = (k: string) => {
@@ -43,7 +45,7 @@ export default async function ProspectsPage({ searchParams }: PageProps<"/prospe
     viewParam === "cards" || viewParam === "board" ? viewParam : "table";
   const page = Math.max(1, Number.parseInt(one("page") ?? "1", 10) || 1);
 
-  const [result, tags, campaigns, views, mockCount] = await Promise.all([
+  const [result, tags, campaigns, views, mockCount] = forViewer(ctx, await Promise.all([
     listProspects(workspaceId, { filters, sort, page, pageSize: 50 }),
     prisma.tag.findMany({ where: { workspaceId }, orderBy: { name: "asc" } }),
     prisma.campaign.findMany({
@@ -54,14 +56,14 @@ export default async function ProspectsPage({ searchParams }: PageProps<"/prospe
     }),
     prisma.savedView.findMany({ where: { workspaceId, scope: "prospects" } }),
     prisma.prospect.count({ where: { workspaceId, business: { isMock: true } } }),
-  ]);
+  ]));
 
   return (
     <>
       <PageHeader
         title="Prospects"
         description={`${result.total} business${result.total === 1 ? "" : "es"} on file${
-          mockCount ? ` · ${mockCount} are demo records` : ""
+          mockCount ? ` · ${mockCount} are mock records` : ""
         }. Filters and sorting run in the database, so only one page is ever loaded.`}
       />
       <Suspense

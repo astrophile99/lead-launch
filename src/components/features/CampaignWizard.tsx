@@ -440,7 +440,7 @@ export function CampaignWizard({
         {step === "source" ? (
           <div className="grid gap-3">
             <p className="text-[12.5px] text-ink-3 max-w-xl">
-              Where the businesses come from. A mock provider generates deterministic demo records
+              Where the businesses come from. A mock provider generates deterministic mock records
               and labels them everywhere they appear.
             </p>
             <div className="grid gap-2 sm:grid-cols-2">

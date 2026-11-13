@@ -129,7 +129,9 @@ export function StageSelect({ prospectId, stage }: { prospectId: string; stage: 
     <div>
       <Select
         aria-label="Pipeline stage"
-        className="w-auto"
+        // Sized by its container, not by its longest option: at phone text
+        // size "Meeting completed" was wider than the tile holding it.
+        className="w-full max-w-64"
         value={stage}
         disabled={pending}
         onChange={(e) => run(() => setStageAction(prospectId, e.target.value))}

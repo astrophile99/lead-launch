@@ -19,7 +19,9 @@ import {
   Table,
   Td,
   Th,
+  Locked,
 } from "@/components/ui/primitives";
+import { isGuestHidden } from "@/config/guest";
 import { cn, formatCurrency, hostOf, relativeTime } from "@/lib/utils";
 
 type ColumnId =
@@ -136,9 +138,11 @@ export function ProspectTable({
     <>
       {/* ------------------------------------------------------------ filters */}
       <Panel className="mb-3">
-        <div className="p-3 flex flex-wrap items-center gap-2">
+        {/* Two even columns on a phone, with the search across both. Wrapping
+            auto-width selects left six controls of six different widths. */}
+        <div className="p-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
           <form
-            className="flex-1 min-w-52"
+            className="col-span-2 sm:flex-1 sm:min-w-52"
             onSubmit={(e) => {
               e.preventDefault();
               push({ q: search });
@@ -155,7 +159,7 @@ export function ProspectTable({
 
           <Select
             aria-label="Website filter"
-            className="w-auto"
+            className="w-full sm:w-auto"
             value={filters.website}
             onChange={(e) => push({ website: e.target.value })}
           >
@@ -168,7 +172,7 @@ export function ProspectTable({
 
           <Select
             aria-label="Opportunity filter"
-            className="w-auto"
+            className="w-full sm:w-auto"
             value={filters.score}
             onChange={(e) => push({ score: e.target.value })}
           >
@@ -180,7 +184,7 @@ export function ProspectTable({
 
           <Select
             aria-label="Stage filter"
-            className="w-auto"
+            className="w-full sm:w-auto"
             value={filters.stage}
             onChange={(e) => push({ stage: e.target.value })}
           >
@@ -194,7 +198,7 @@ export function ProspectTable({
 
           <Select
             aria-label="Contact filter"
-            className="w-auto"
+            className="w-full sm:w-auto"
             value={filters.contact}
             onChange={(e) => push({ contact: e.target.value })}
           >
@@ -206,7 +210,7 @@ export function ProspectTable({
 
           <Select
             aria-label="Discovered filter"
-            className="w-auto"
+            className="w-full sm:w-auto"
             value={filters.recency}
             onChange={(e) => push({ recency: e.target.value })}
           >
@@ -218,7 +222,7 @@ export function ProspectTable({
           {tags.length ? (
             <Select
               aria-label="Tag filter"
-              className="w-auto"
+              className="w-full sm:w-auto"
               value={filters.tag}
               onChange={(e) => push({ tag: e.target.value })}
             >
@@ -234,7 +238,7 @@ export function ProspectTable({
           {campaigns.length ? (
             <Select
               aria-label="Campaign filter"
-              className="w-auto max-w-44"
+              className="w-full sm:w-auto sm:max-w-44"
               value={filters.campaign}
               onChange={(e) => push({ campaign: e.target.value })}
             >
@@ -548,7 +552,9 @@ export function ProspectTable({
 
                   {show("website") ? (
                     <Td className="max-w-44 truncate">
-                      {r.website ? (
+                      {isGuestHidden(r.website) ? (
+                        <Locked />
+                      ) : r.website ? (
                         <a
                           href={r.website}
                           target="_blank"

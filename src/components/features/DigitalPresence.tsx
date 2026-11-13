@@ -1,5 +1,6 @@
 import { NavIcon } from "@/components/shell/icon";
 import { Badge, InfoNote, Panel, PanelHeader, type Tone } from "@/components/ui/primitives";
+import { isGuestHidden } from "@/config/guest";
 import { cn, hostOf } from "@/lib/utils";
 
 /**
@@ -62,8 +63,10 @@ export function buildPresence(business: {
     icon,
     state: value ? "available" : opts.checkable ? "missing" : "unknown",
     value,
-    href: value ? (opts.href ?? value) : null,
-    note: opts.note,
+    // A guest gets a placeholder: on record, so "available" stays true, but
+    // there is nothing to link to and the note must not quote it.
+    href: value && !isGuestHidden(value) ? (opts.href ?? value) : null,
+    note: isGuestHidden(value) ? "On record. Contact details are hidden in the demo." : opts.note,
   });
 
   return [

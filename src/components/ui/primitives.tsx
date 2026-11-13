@@ -1,4 +1,6 @@
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { Lock } from "lucide-react";
+import { GUEST_HIDDEN } from "@/config/guest";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ surface */
@@ -56,23 +58,28 @@ type ButtonSize = "xs" | "sm" | "md" | "lg";
 
 const BUTTON_BASE =
   "inline-flex items-center justify-center gap-1.5 font-medium rounded-sm border whitespace-nowrap " +
-  "transition-[background-color,border-color,color,opacity] duration-150 " +
-  "disabled:opacity-45 disabled:pointer-events-none select-none";
+  "transition-[background-color,border-color,color,opacity,transform] duration-150 " +
+  "active:translate-y-px disabled:opacity-45 disabled:pointer-events-none select-none";
 
 const BUTTON_VARIANT: Record<ButtonVariant, string> = {
   primary:
-    "bg-accent text-accent-ink border-accent hover:bg-accent-hover hover:border-accent-hover active:bg-accent-active",
-  default: "bg-surface-2 text-ink border-line-strong hover:bg-surface-3 hover:border-ink-4",
-  subtle: "bg-transparent text-ink-2 border-line hover:bg-surface-2 hover:text-ink",
-  ghost: "bg-transparent text-ink-2 border-transparent hover:bg-surface-2 hover:text-ink",
+    "bg-accent text-accent-ink border-accent font-semibold shadow-panel hover:bg-accent-hover hover:border-accent-hover active:bg-accent-active",
+  default:
+    "bg-surface-2 text-ink border-line-strong hover:bg-surface-3 hover:border-ink-4 active:bg-surface-4",
+  subtle:
+    "bg-transparent text-ink-2 border-line hover:bg-surface-2 hover:text-ink active:bg-surface-3",
+  ghost:
+    "bg-transparent text-ink-2 border-transparent hover:bg-surface-2 hover:text-ink active:bg-surface-3",
   danger: "bg-transparent text-danger border-danger-line hover:bg-danger-soft",
 };
 
 const BUTTON_SIZE: Record<ButtonSize, string> = {
-  xs: "h-6 px-1.5 text-[11.5px]",
-  sm: "h-7 px-2.5 text-[12px]",
-  md: "h-8 px-3 text-[12.5px]",
-  lg: "h-9 px-4 text-[13px]",
+  // Touch first: sizes are taller on a phone and tighten from `sm` up, where a
+  // pointer is the likely input.
+  xs: "h-7 sm:h-6 px-2 sm:px-1.5 text-[12px] sm:text-[11.5px]",
+  sm: "h-8 sm:h-7 px-3 sm:px-2.5 text-[12.5px] sm:text-[12px]",
+  md: "h-10 sm:h-8 px-3.5 sm:px-3 text-[13.5px] sm:text-[12.5px]",
+  lg: "h-11 sm:h-9 px-4 text-[14px] sm:text-[13px]",
 };
 
 export function Button({
@@ -124,6 +131,36 @@ export function Spinner({ className }: { className?: string }) {
         className,
       )}
     />
+  );
+}
+
+/* ------------------------------------------------------------------ locked */
+
+/**
+ * Stands where a contact detail would be for a guest.
+ *
+ * The value was replaced on the server, so this is not a blur over real data:
+ * there is nothing underneath it. It says "hidden" rather than rendering
+ * nothing, because nothing would read as "this business has no phone number".
+ */
+export function Locked({
+  label = GUEST_HIDDEN,
+  className,
+}: {
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      title="Contact details are available in your own workspace."
+      className={cn(
+        "inline-flex items-center gap-1 align-middle rounded-sm border border-dashed border-line-strong bg-surface-2 px-1.5 py-px text-[11.5px] text-ink-3 whitespace-nowrap",
+        className,
+      )}
+    >
+      <Lock aria-hidden className="size-3 shrink-0" strokeWidth={1.75} />
+      {label}
+    </span>
   );
 }
 
@@ -187,7 +224,7 @@ export function StatusDot({ tone = "neutral", live = false }: { tone?: Tone; liv
 }
 
 /** Labels demo data everywhere it appears. Deliberately hard to miss. */
-export function MockBadge({ what = "Demo data" }: { what?: string }) {
+export function MockBadge({ what = "Mock data" }: { what?: string }) {
   return (
     <Badge tone="warn" title="Generated locally. No external service was called.">
       {what}
@@ -606,7 +643,9 @@ export function Field({
 }
 
 const CONTROL =
-  "h-8 w-full bg-surface-2 border border-line-strong rounded-sm px-2 text-[12.5px] text-ink " +
+  // 16px on a phone: iOS zooms the whole page into any focused input smaller
+  // than that, and does not zoom back out.
+  "h-10 sm:h-8 w-full bg-surface-2 border border-line-strong rounded-sm px-3 sm:px-2 text-[16px] sm:text-[12.5px] text-ink " +
   "placeholder:text-ink-4 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/25 " +
   "disabled:opacity-50 transition-colors";
 
@@ -621,7 +660,7 @@ export function Select({ className, ...rest }: ComponentPropsWithoutRef<"select"
 export function Textarea({ className, ...rest }: ComponentPropsWithoutRef<"textarea">) {
   return (
     <textarea
-      className={cn(CONTROL, "h-auto py-1.5 leading-relaxed resize-y min-h-20", className)}
+      className={cn(CONTROL, "h-auto sm:h-auto py-2 sm:py-1.5 leading-relaxed resize-y min-h-20", className)}
       {...rest}
     />
   );
@@ -716,11 +755,11 @@ export function PageHeader({
           sharing the row at 375px squeezed the heading to one word per line. */}
       <div className="min-w-0 basis-full sm:basis-auto sm:flex-1">
         {breadcrumb ? <div className="mb-1.5">{breadcrumb}</div> : null}
-        <h1 className="text-[19px] sm:text-[21px] font-semibold tracking-[-0.022em] text-ink leading-tight">
+        <h1 className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.03em] text-ink leading-[1.15]">
           {title}
         </h1>
         {description ? (
-          <p className="mt-1 text-[12.5px] text-ink-3 max-w-2xl leading-relaxed">{description}</p>
+          <p className="mt-1.5 text-[13px] text-ink-3 max-w-[65ch] leading-relaxed">{description}</p>
         ) : null}
         {meta ? <div className="mt-2 flex flex-wrap items-center gap-2">{meta}</div> : null}
       </div>

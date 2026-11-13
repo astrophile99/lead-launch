@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { assertNotGuest } from "@/lib/authz";
 import { AppError, HTTP_STATUS_BY_KIND } from "@/lib/errors";
 import { readProjectFile } from "@/agents/website-builder";
 
@@ -17,7 +18,10 @@ export async function GET(
   const { slug, path } = await params;
 
   try {
-    const { workspaceId } = await getWorkspaceContext();
+    const ctx = await getWorkspaceContext();
+    // A generated site is built out of the business's contact details.
+    assertNotGuest(ctx, "The site preview");
+    const { workspaceId } = ctx;
     const project = await prisma.websiteProject.findFirst({
       where: { workspaceId, slug },
       select: { id: true },

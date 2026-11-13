@@ -1,9 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { z } from "zod";
 import { AI_CAPABILITIES, AI_PROVIDERS } from "@/config/ai";
 import { appConfig } from "@/config/app";
+import { GUEST_COOKIE, GUEST_COOKIE_MAX_AGE } from "@/config/guest";
+import { forViewer } from "@/lib/guest";
 import { PIPELINE_STAGES } from "@/config/pipeline";
 import { SCORING_FACTORS } from "@/config/scoring";
 import { prisma } from "@/db/client";
@@ -87,6 +91,62 @@ async function act<T>(fn: (workspaceId: string) => Promise<T>): Promise<ActionRe
     const err = toAppError(e);
     return { ok: false, error: err.toJSON() };
   }
+}
+
+/**
+ * For actions that only read.
+ *
+ * `act` demands write access, which is right for a mutation and wrong for
+ * opening a dialog: a viewer could not see build options, the outreach queue
+ * or a timeline, because looking was being authorised as changing. This
+ * wrapper resolves the same context, skips the write check, and redacts
+ * contact details on the way out when the caller is a guest.
+ */
+async function read<T>(fn: (workspaceId: string) => Promise<T>): Promise<ActionResult<T>> {
+  try {
+    const ctx = await getWorkspaceContext();
+    return { ok: true, data: forViewer(ctx, await fn(ctx.workspaceId)) };
+  } catch (e) {
+    const err = toAppError(e);
+    return { ok: false, error: err.toJSON() };
+  }
+}
+
+/* ---------------------------------------------------------------------- guest */
+
+/**
+ * Lets a visitor into the guest workspace. Bound to the "Try the demo" form.
+ *
+ * Sets a marker cookie and nothing else. It does not create a user, does not
+ * sign anyone in, and has no effect unless the deployment enabled guest access
+ * - in which case `getWorkspaceContext` admits the caller as a read-only
+ * viewer of the configured workspace.
+ */
+export async function enterGuestAction(): Promise<void> {
+  if (!appConfig.guest.enabled) redirect("/sign-in?error=demo-unavailable");
+
+  const exists = await prisma.workspace.findUnique({
+    where: { slug: appConfig.guest.workspaceSlug },
+    select: { id: true },
+  });
+  if (!exists) redirect("/sign-in?error=demo-unavailable");
+
+  const cookieStore = await cookies();
+  cookieStore.set(GUEST_COOKIE, "1", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: appConfig.isProduction,
+    path: "/",
+    maxAge: GUEST_COOKIE_MAX_AGE,
+  });
+  redirect("/");
+}
+
+/** Leaves the demo. Clears the marker and returns to the sign-in screen. */
+export async function exitGuestAction(): Promise<void> {
+  const cookieStore = await cookies();
+  cookieStore.delete(GUEST_COOKIE);
+  redirect("/sign-in");
 }
 
 /* ------------------------------------------------------------------ discovery */
@@ -239,7 +299,7 @@ const buildRequestSchema = z.object({
  * so there is no version of this flow where looking at the options costs money.
  */
 export async function getBuildOptionsAction(projectId: string) {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     await requireProjectAccess(projectId);
     return getBuildOptions(workspaceId, projectId);
   });
@@ -251,7 +311,7 @@ export async function estimateBuildAction(input: {
   model: string;
   quality: string;
 }) {
-  return act(async () => {
+  return read(async () => {
     const parsed = z
       .object({
         provider: z.enum(AI_PROVIDERS),
@@ -917,7 +977,7 @@ export async function testIntegrationAction(
 }
 
 export async function listIntegrationsAction() {
-  return act(async (workspaceId) => getIntegrationGroups(workspaceId));
+  return read(async (workspaceId) => getIntegrationGroups(workspaceId));
 }
 
 /* ---------------------------------------------------------------- WhatsApp */
@@ -1117,7 +1177,7 @@ export async function removeOptOutAction(id: string): Promise<ActionResult> {
 }
 
 export async function listOptOutsAction() {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     const rows = await listOptOuts(workspaceId);
     return rows.map((r) => ({
       id: r.id,
@@ -1177,7 +1237,7 @@ export async function estimateCampaignCostAction(input: {
     priced: boolean;
   }>
 > {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     const parsed = z
       .object({
         prospectCount: z.coerce.number().int().min(1).max(200),
@@ -1272,7 +1332,7 @@ export async function refreshResearchAction(
 }
 
 export async function getResearchAction(prospectId: string) {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     const { prospect } = await requireProspectAccess(prospectId);
     return getResearch(workspaceId, prospect.businessId);
   });
@@ -1281,7 +1341,7 @@ export async function getResearchAction(prospectId: string) {
 /* -------------------------------------------------------------------- gmail */
 
 export async function getGmailAction() {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     const [connection, health] = await Promise.all([
       gmail.connection(workspaceId),
       gmail.health(workspaceId),
@@ -1464,14 +1524,14 @@ export async function bulkSendApprovedAction(
 }
 
 export async function getQueueAction(params: Record<string, string | string[] | undefined>) {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     const filters = parseQueueFilters(params);
     return listQueue(workspaceId, filters);
   });
 }
 
 export async function getTimelineAction(prospectId: string) {
-  return act(async (workspaceId) => {
+  return read(async (workspaceId) => {
     await requireProspectAccess(prospectId);
     return prospectTimeline(workspaceId, prospectId);
   });

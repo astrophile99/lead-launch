@@ -277,7 +277,7 @@ export async function getSetupSteps(workspaceId: string): Promise<SetupStep[]> {
       detail:
         campaigns > 0
           ? `${campaigns} campaign${campaigns === 1 ? "" : "s"} run, ${prospects} prospects on file.`
-          : "Find businesses worth building for. Works in demo mode with no keys.",
+          : "Find businesses worth building for. Works on mock providers with no keys.",
       done: campaigns > 0,
       href: "/discover",
       optional: false,

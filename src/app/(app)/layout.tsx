@@ -111,7 +111,7 @@ export default async function AppLayout({
     return (
       <div className="h-full grid place-items-center px-6">
         <div className="max-w-lg text-center">
-          <h1 className="text-[18px] font-semibold mb-2">
+          <h1 className="text-[20px] font-semibold tracking-[-0.02em] mb-2">
             Dashboard data failed to load
           </h1>
 
@@ -132,11 +132,13 @@ export default async function AppLayout({
     <AppShell
       workspaceName={data.ctx.workspaceName}
       mode={appConfig.mode}
+      guest={data.ctx.guest}
+      guestCtaUrl={data.ctx.guest ? (appConfig.guest.ctaUrl ?? null) : null}
       counts={data.counts}
       spend={data.spend}
       notifications={data.notifications}
       userName={data.userName}
-      userEmail={data.userEmail}
+      userEmail={data.userEmail || null}
     >
       {children}
     </AppShell>

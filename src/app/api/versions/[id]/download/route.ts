@@ -1,4 +1,4 @@
-import { requireVersionAccess } from "@/lib/authz";
+import { assertNotGuest, requireVersionAccess } from "@/lib/authz";
 import { fail } from "@/lib/api";
 import { assertRate } from "@/lib/rate-limit";
 import { packageVersion } from "@/services/website-package";
@@ -24,6 +24,7 @@ export async function GET(
   try {
     const { id } = await params;
     const { ctx, version } = await requireVersionAccess(id);
+    assertNotGuest(ctx, "Downloading a build");
 
     // Packaging reads and deflates every artifact, so it is not free.
     assertRate(`download:${ctx.workspaceId}`, 30, 60_000, "download");

@@ -1,4 +1,4 @@
-import { requireVersionAccess } from "@/lib/authz";
+import { assertNotGuest, requireVersionAccess } from "@/lib/authz";
 import { fail, ok } from "@/lib/api";
 import { listVersionFiles } from "@/services/website-package";
 
@@ -16,6 +16,7 @@ export async function GET(
   try {
     const { id } = await params;
     const { ctx, version } = await requireVersionAccess(id);
+    assertNotGuest(ctx, "The file list");
     const files = await listVersionFiles(ctx.workspaceId, version.id);
     return ok({
       versionId: version.id,

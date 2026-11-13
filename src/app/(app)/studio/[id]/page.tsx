@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fromJson } from "@/lib/json";
 import { formatDateTime, hostOf, relativeTime } from "@/lib/utils";
 import { getDeploymentProvider } from "@/providers/deployment";
@@ -30,6 +31,7 @@ import {
 import { BuildWebsiteButton } from "@/components/features/BuildWizard";
 import { VersionList, type VersionRow } from "@/components/features/VersionReview";
 import { buildGateFor, normaliseStage } from "@/config/pipeline";
+import { isGuestHidden } from "@/config/guest";
 
 export const dynamic = "force-dynamic";
 
@@ -52,9 +54,10 @@ export default async function StudioProjectPage({
   const { id } = await params;
   const sp = await searchParams;
   const tab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? "preview";
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
-  const project = await prisma.websiteProject.findFirst({
+  const projectRow = await prisma.websiteProject.findFirst({
     where: { id, workspaceId },
     include: {
       prospect: { include: { business: true } },
@@ -63,7 +66,8 @@ export default async function StudioProjectPage({
       deployments: { orderBy: { createdAt: "desc" } },
     },
   });
-  if (!project) notFound();
+  if (!projectRow) notFound();
+  const project = forViewer(ctx, projectRow);
 
   const brief = fromJson<WebsiteBrief | null>(project.briefJson, null);
   const latest = project.versions[0] ?? null;
@@ -184,7 +188,7 @@ export default async function StudioProjectPage({
           latest ? (
             <SitePreview
               slug={project.slug}
-              compareUrl={project.prospect.business.website}
+              compareUrl={isGuestHidden(project.prospect.business.website) ? null : project.prospect.business.website}
               title={project.prospect.business.name}
             />
           ) : (

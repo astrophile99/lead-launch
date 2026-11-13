@@ -20,7 +20,7 @@ const STATUS_LABEL: Record<IntegrationItem["status"], string> = {
   connected: "Connected",
   "not-configured": "Not connected",
   error: "Error",
-  mock: "Demo",
+  mock: "Mock",
   manual: "Manual",
 };
 

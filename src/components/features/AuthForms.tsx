@@ -11,7 +11,7 @@ import {
   Input,
   Panel,
 } from "@/components/ui/primitives";
-import { cn } from "@/lib/utils";
+import { BrandMark, Wordmark } from "@/components/shell/Brand";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 export type AuthMode = "sign-in" | "sign-up" | "forgot" | "reset" | "verify";
@@ -307,24 +307,16 @@ export function AuthForm({
 
   return (
     <div className="w-full max-w-sm">
-      <div className="mb-6 flex items-center gap-2">
-        <span
-          aria-hidden
-          className="grid size-6 place-items-center rounded-sm bg-accent text-[11px] font-bold text-accent-ink"
-        >
-          L
-        </span>
-
-        <span className="text-[14px] font-semibold tracking-[-0.015em]">
-          Lead <span className="text-ink-4">&rarr;</span> Launch
-        </span>
+      <div className="mb-8 flex items-center gap-2.5 lg:hidden">
+        <BrandMark className="size-7" />
+        <Wordmark className="text-[15px]" />
       </div>
 
-      <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-ink">
+      <h1 className="text-[26px] font-semibold leading-tight tracking-[-0.03em] text-ink">
         {copy.title}
       </h1>
 
-      <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+      <p className="mt-1.5 text-[14px] leading-relaxed text-ink-3">
         {copy.body}
       </p>
 
@@ -549,16 +541,6 @@ export function AuthForm({
           </p>
         ) : null}
 
-        <p className="mt-1 text-ink-4">
-          <Link
-            href="/"
-            className={cn(
-              "transition-colors hover:text-ink-2",
-            )}
-          >
-            Continue to the app without signing in →
-          </Link>
-        </p>
       </div>
     </div>
   );

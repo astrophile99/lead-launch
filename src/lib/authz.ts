@@ -54,6 +54,13 @@ export async function requireWorkspace(): Promise<AuthContext> {
 
 export async function requireWorkspaceRole(minimum: Role): Promise<AuthContext> {
   const ctx = await requireAuth();
+  if (ctx.guest && RANK[minimum] > RANK.viewer) {
+    throw new AppError({
+      kind: "forbidden",
+      message: "The demo is read-only.",
+      remedy: "Sign in to your own workspace to run this for real.",
+    });
+  }
   if (RANK[ctx.role] < RANK[minimum]) {
     throw new AppError({
       kind: "forbidden",
@@ -62,6 +69,20 @@ export async function requireWorkspaceRole(minimum: Role): Promise<AuthContext> 
     });
   }
   return ctx;
+}
+
+/**
+ * Refuses a guest. For reads that hand over a whole artifact - an export, a
+ * ZIP, a generated site - where field-level redaction has nothing to hold on to.
+ */
+export function assertNotGuest(ctx: AuthContext, what: string): void {
+  if (ctx.guest) {
+    throw new AppError({
+      kind: "forbidden",
+      message: `${what} is not available in the demo.`,
+      remedy: "Sign in to your own workspace to use it.",
+    });
+  }
 }
 
 /** Shorthand for "must be able to change something". */

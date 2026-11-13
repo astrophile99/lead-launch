@@ -4,6 +4,7 @@ import { FACTOR_LABELS, type ScoringFactor } from "@/config/scoring";
 import { STAGE_META, type PipelineStage } from "@/config/pipeline";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fromJson } from "@/lib/json";
 import { formatCurrency, formatDateTime, hostOf, plural, relativeTime } from "@/lib/utils";
 import { latestAudit } from "@/services/audit";
@@ -21,7 +22,9 @@ import {
   PanelHeader,
   PageHeader,
   ScoreBadge,
+  Locked,
 } from "@/components/ui/primitives";
+import { isGuestHidden } from "@/config/guest";
 import {
   AuditHeader,
   FindingsList,
@@ -78,9 +81,10 @@ export default async function ProspectPage({
   const { id } = await params;
   const sp = await searchParams;
   const tab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? "overview";
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
-  const prospect = await prisma.prospect.findFirst({
+  const prospectRow = await prisma.prospect.findFirst({
     where: { id, workspaceId },
     include: {
       business: true,
@@ -94,15 +98,16 @@ export default async function ProspectPage({
       competitors: true,
     },
   });
-  if (!prospect) notFound();
+  if (!prospectRow) notFound();
+  const prospect = forViewer(ctx, prospectRow);
 
-  const [audit, opportunity, allTags, research, timeline] = await Promise.all([
+  const [audit, opportunity, allTags, research, timeline] = forViewer(ctx, await Promise.all([
     latestAudit(prospect.id),
     latestOpportunity(prospect.id),
     prisma.tag.findMany({ where: { workspaceId }, orderBy: { name: "asc" } }),
     getResearch(workspaceId, prospect.businessId),
     prospectTimeline(workspaceId, prospect.id),
-  ]);
+  ]));
 
   const b = prospect.business;
   const project = prospect.projects[0] ?? null;
@@ -143,7 +148,9 @@ export default async function ProspectPage({
                 {b.rating}★ · {b.reviewCount ?? 0} reviews
               </span>
             ) : null}
-            {b.website ? (
+            {isGuestHidden(b.website) ? (
+              <Locked label="Website hidden" />
+            ) : b.website ? (
               <a
                 href={b.website}
                 target="_blank"
@@ -199,7 +206,9 @@ export default async function ProspectPage({
           </p>
           <p className="mt-1.5 text-[11.5px] text-ink-3">From industry band and review volume</p>
         </Panel>
-        <Panel className="px-3.5 py-3">
+        {/* The fifth of five tiles: alone on its row in a two-column grid, so
+            it takes the row rather than half of it. */}
+        <Panel className="px-3.5 py-3 col-span-2 md:col-span-1">
           <p className="label">Stage</p>
           <div className="mt-1.5">
             <StageSelect prospectId={prospect.id} stage={prospect.stage} />

@@ -1,13 +1,14 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { appConfig, capabilities } from "@/config/app";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { exitGuestAction } from "@/app/actions";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { formatDateTime } from "@/lib/utils";
 
 import {
+  Button,
   Badge,
   DetailList,
   InfoNote,
@@ -32,6 +33,61 @@ async function signOut() {
 
 export default async function AccountPage() {
   const ctx = await getWorkspaceContext();
+
+  // A guest has no account to show. Looking one up would only produce a page
+  // of dashes, and "Supabase Auth connected" next to it would be misleading.
+  if (ctx.guest) {
+    const ctaUrl = appConfig.guest.ctaUrl ?? null;
+    return (
+      <>
+        <PageHeader
+          title="You are browsing the demo"
+          description="There is no account behind this session. It opens one sample workspace, read-only, and forgets you after a day."
+          meta={<Badge tone="accent">Guest</Badge>}
+        />
+
+        <div className="grid gap-5 lg:grid-cols-2">
+          <Panel>
+            <PanelHeader title="What the demo shows" />
+            <div className="px-4 py-3">
+              <DetailList
+                labelWidth="w-36"
+                items={[
+                  ["Workspace", ctx.workspaceName],
+                  ["Records", "Sample businesses, written for the demo"],
+                  ["Contact details", "Hidden. Replaced on the server, not blurred"],
+                  ["Discovery, audits, AI", "Off. Nothing here spends money"],
+                  ["Sending and builds", "Off. Nothing here leaves the app"],
+                  ["Exports and downloads", "Off"],
+                ]}
+              />
+            </div>
+          </Panel>
+
+          <Panel>
+            <PanelHeader title="Next" />
+            <div className="px-4 py-3 flex flex-col gap-3">
+              <p className="text-[13px] leading-relaxed text-ink-2 max-w-[60ch]">
+                In your own workspace the same screens run against real businesses in the area
+                you pick, with their phone numbers, emails and websites, and with you approving
+                every message and every build.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <LinkButton variant="primary" href={ctaUrl ?? "/sign-in"}>
+                  {ctaUrl ? "Get access" : "Sign in"}
+                </LinkButton>
+                <form action={exitGuestAction}>
+                  <Button type="submit" variant="subtle">
+                    Exit the demo
+                  </Button>
+                </form>
+              </div>
+            </div>
+          </Panel>
+        </div>
+      </>
+    );
+  }
 
   const [user, workspace, memberCount] = await Promise.all([
     ctx.userId
@@ -80,7 +136,7 @@ export default async function AccountPage() {
             <div className="mb-4 flex items-center gap-3">
               <span
                 aria-hidden
-                className="grid size-11 place-items-center rounded-full border border-line bg-surface-3 text-[16px] font-semibold text-ink-2"
+                className="grid size-11 place-items-center rounded-md border border-line bg-surface-3 text-[16px] font-semibold text-ink-2"
               >
                 {(user?.name ?? "?").slice(0, 1).toUpperCase()}
               </span>
@@ -183,12 +239,7 @@ export default async function AccountPage() {
                 </div>
 
                 <form action={signOut}>
-                  <button
-                    type="submit"
-                    className="inline-flex h-9 items-center justify-center rounded-md border border-line bg-surface-1 px-3 text-[12.5px] font-medium text-ink transition-colors hover:bg-surface-2 hover:text-danger focus:outline-none focus:ring-2 focus:ring-accent/40"
-                  >
-                    Sign out
-                  </button>
+                  <Button type="submit">Sign out</Button>
                 </form>
               </div>
             </Panel>

@@ -1,5 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { appConfig } from "@/config/app";
+import { GUEST_COOKIE } from "@/config/guest";
 
 const PUBLIC_PATHS = [
   "/sign-in",
@@ -60,6 +62,20 @@ export async function proxy(request: NextRequest) {
    * → send to sign in.
    */
   if (!userExists && !isPublic) {
+    /*
+     * A guest: no account, but the deployment offers a demo workspace and this
+     * browser asked for it. Let the request through; `getWorkspaceContext`
+     * makes the real decision and scopes it to that one workspace, read-only.
+     * Checked only after the session lookup failed, so a signed-in user is
+     * never treated as a guest.
+     */
+    if (
+      appConfig.guest.enabled &&
+      request.cookies.get(GUEST_COOKIE)?.value === "1"
+    ) {
+      return response;
+    }
+
     const signInUrl = request.nextUrl.clone();
 
     signInUrl.pathname = "/sign-in";

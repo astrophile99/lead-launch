@@ -45,7 +45,7 @@ const FEED_GLYPH: Record<string, string> = {
 };
 
 export default async function OverviewPage() {
-  const { workspaceId } = await getWorkspaceContext();
+  const { workspaceId, guest } = await getWorkspaceContext();
 
   const [
     overview,
@@ -111,7 +111,9 @@ export default async function OverviewPage() {
     ]);
 
   const visibleSteps = setupSteps.filter((s) => !settings.dismissedSetupSteps.includes(s.id));
-  const showChecklist = visibleSteps.some((s) => !s.done);
+  // Setup is about connecting this deployment's providers. A guest cannot do
+  // any of it, so showing them the list is ten things they are not allowed to press.
+  const showChecklist = !guest && visibleSteps.some((s) => !s.done);
   const budget = evaluateBudget(spend.month.costUsd, settings.monthlyBudgetUsd);
 
   return (
@@ -122,7 +124,7 @@ export default async function OverviewPage() {
         meta={
           <>
             {appConfig.mode === "demo" ? (
-              <MockBadge what="Demo mode" />
+              <MockBadge what="Mock providers" />
             ) : (
               <Badge tone="ok" dot>
                 Live
@@ -130,7 +132,7 @@ export default async function OverviewPage() {
             )}
             {overview.mockProspects > 0 ? (
               <Badge tone="neutral">
-                {overview.mockProspects} of {overview.totalProspects} prospects are demo data
+                {overview.mockProspects} of {overview.totalProspects} prospects are mock data
               </Badge>
             ) : null}
             {budget.status === "warn-80" || budget.status === "blocked" ? (
@@ -355,7 +357,7 @@ export default async function OverviewPage() {
 
           {appConfig.mode === "demo" ? (
             <InfoNote tone="warn">
-              <strong className="font-semibold">Demo mode.</strong> Discovery and AI output come
+              <strong className="font-semibold">Mock providers.</strong> Discovery and AI output come
               from local mock providers and are labelled wherever they appear. Audits of real URLs
               still make real HTTP requests. Add credentials in{" "}
               <Link href="/settings?tab=integrations" className="text-accent underline underline-offset-2">

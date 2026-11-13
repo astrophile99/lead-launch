@@ -184,7 +184,7 @@ export default async function AnalyticsPage() {
       {overview.mockProspects > 0 ? (
         <div className="mt-5">
           <InfoNote tone="warn">
-            {overview.mockProspects} of {overview.totalProspects} prospects are demo records. Their
+            {overview.mockProspects} of {overview.totalProspects} prospects are mock records. Their
             audits describe synthetic pages, so conversion figures above should be read as a
             demonstration of the reporting, not as a result.
           </InfoNote>

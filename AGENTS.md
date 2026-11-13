@@ -187,6 +187,39 @@ tolerant queries on top of it. When touching either:
   and Ireland, Virginia, Ethiopia) answer 200 with zero results for anywhere
   outside their region, which reads as an empty result rather than a failure.
 
+## Guest access
+
+A guest is a visitor with no account, admitted to exactly one workspace. Two
+protections, and the order matters:
+
+1. **Scope.** `resolveGuestContext` in `src/db/workspace.ts` returns the
+   workspace named by server config, as a `viewer`. The cookie carries no
+   identity and selects nothing, so forging it grants what pressing the button
+   grants. A real session always wins over the cookie.
+2. **Redaction.** `forViewer(ctx, data)` in `src/lib/guest.ts` replaces contact
+   details by key name on the server.
+
+When you add something a guest could reach:
+
+- A new page or read action that returns business data goes through
+  `forViewer`. Actions get this from the `read()` wrapper; pages call it.
+- A new field that identifies or reaches a business gets its key added to
+  `CONTACT_KEYS`. The audit header leaked the site address this way: the
+  business record was redacted and the audit's own `url` was not.
+- Anything that hands over a whole artifact (export, download, preview) calls
+  `assertNotGuest`. Redacting a ZIP is not a thing.
+- Never put real businesses in the guest workspace. The seed refuses to touch
+  a workspace holding anything it did not write; keep it that way.
+- The placeholder is `GUEST_HIDDEN`, not null. Null means the business has no
+  such detail, which is a claim about the business.
+
+To check, load the page as a guest and search the raw response for a value you
+know is in the database. That is how the audit leak was found; reading the
+component would not have shown it.
+
+"Demo" in the UI means this. `APP_MODE=demo` means mock providers and is
+labelled "Mock providers".
+
 ## Security boundaries
 
 - **Authorization** goes through `src/lib/authz.ts`. Never write

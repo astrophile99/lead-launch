@@ -1,3 +1,4 @@
+import { GUEST_HIDDEN } from "@/config/guest";
 import clsx, { type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
@@ -42,6 +43,9 @@ export function normalisePhone(phone?: string | null): string | null {
 
 export function hostOf(url?: string | null): string | null {
   if (!url) return null;
+  // A guest sees a placeholder, not a URL. Passing it through keeps "hidden"
+  // distinct from "none", which is what an unparseable value would become.
+  if (url === GUEST_HIDDEN) return GUEST_HIDDEN;
   try {
     const u = new URL(url.startsWith("http") ? url : `https://${url}`);
     return u.hostname.replace(/^www\./, "").toLowerCase();

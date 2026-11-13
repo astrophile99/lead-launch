@@ -31,6 +31,15 @@ import {
   GitBranch,
   HardDrive,
   BadgeCheck,
+  Sun,
+  Moon,
+  X,
+  Lock,
+  Bell,
+  LogOut,
+  CircleUser,
+  ArrowRight,
+  Eye,
   type LucideIcon,
 } from "lucide-react";
 
@@ -67,6 +76,15 @@ const MAP: Record<string, LucideIcon> = {
   branch: GitBranch,
   storage: HardDrive,
   check: BadgeCheck,
+  sun: Sun,
+  moon: Moon,
+  close: X,
+  lock: Lock,
+  bell: Bell,
+  exit: LogOut,
+  user: CircleUser,
+  arrow: ArrowRight,
+  eye: Eye,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

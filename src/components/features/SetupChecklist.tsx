@@ -32,8 +32,10 @@ export function SetupChecklist({ steps }: { steps: SetupStepView[] }) {
 
   return (
     <Panel className="mb-5 overflow-hidden">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 border-b border-line">
-        <div className="min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 border-b border-line">
+        {/* Full width on a phone: beside the meter it had about 150px and wrapped
+            its own title onto three lines. */}
+        <div className="min-w-0 basis-full sm:basis-0 sm:flex-1">
           <div className="flex items-center gap-2">
             <h2 className="text-[13px] font-semibold text-ink">Set up Lead → Launch</h2>
             <Badge tone={allRequiredDone ? "ok" : "accent"}>
@@ -43,10 +45,10 @@ export function SetupChecklist({ steps }: { steps: SetupStepView[] }) {
           <p className="mt-0.5 text-[12px] text-ink-3">
             {allRequiredDone
               ? "The essentials are connected. The remaining steps unlock sending and deployment."
-              : "The app works fully in demo mode. Connect these to work with real businesses."}
+              : "The app works fully on mock providers. Connect these to work with real businesses."}
           </p>
         </div>
-        <div className="w-32 shrink-0">
+        <div className="flex-1 sm:flex-none sm:w-32 shrink-0">
           <Meter value={doneCount} max={steps.length} tone={allRequiredDone ? "ok" : "accent"} />
         </div>
         <Button size="sm" variant="ghost" onClick={() => setCollapsed((v) => !v)}>

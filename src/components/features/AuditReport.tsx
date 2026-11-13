@@ -237,7 +237,7 @@ export function AuditHeader({
       {isMock ? (
         <div className="px-4 pt-3">
           <InfoNote tone="warn">
-            This business is demo data, so its site cannot be fetched. A representative document was
+            This business is mock data, so its site cannot be fetched. A representative document was
             generated locally and then parsed by the same extractor used for real sites — the scoring
             path is identical, but the findings describe a synthetic page.
           </InfoNote>

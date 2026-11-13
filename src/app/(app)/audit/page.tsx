@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { fromJson } from "@/lib/json";
 import { formatDateTime, hostOf, plural, relativeTime } from "@/lib/utils";
 import { auditProviderHealth } from "@/providers/audit";
@@ -27,9 +28,10 @@ export const dynamic = "force-dynamic";
 export default async function AuditPage({ searchParams }: PageProps<"/audit">) {
   const sp = await searchParams;
   const status = (Array.isArray(sp.status) ? sp.status[0] : sp.status) ?? "all";
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
-  const [pending, completed, failed, findingsBySeverity] = await Promise.all([
+  const [pending, completed, failed, findingsBySeverity] = forViewer(ctx, await Promise.all([
     prisma.prospect.findMany({
       where: { workspaceId, websiteScore: null },
       include: { business: true },
@@ -53,7 +55,7 @@ export default async function AuditPage({ searchParams }: PageProps<"/audit">) {
       where: { audit: { prospect: { workspaceId }, status: "complete" } },
       _count: { _all: true },
     }),
-  ]);
+  ]));
 
   const findingsByCategory = await prisma.auditFinding.groupBy({
     by: ["category"],

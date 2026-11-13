@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { appConfig } from "@/config/app";
 import { getWorkspaceContext } from "@/db/workspace";
+import { forViewer } from "@/lib/guest";
 import { messagingHealth } from "@/providers/messaging";
 import { listVoices } from "@/services/voice";
 import { QueryTabs } from "@/components/ui/Tabs";
@@ -31,13 +32,14 @@ const CHANNEL_LABEL: Record<string, string> = {
 export default async function OutreachPage({ searchParams }: PageProps<"/outreach">) {
   const sp = await searchParams;
   const tab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? "messages";
-  const { workspaceId } = await getWorkspaceContext();
+  const ctx = await getWorkspaceContext();
+  const { workspaceId } = ctx;
 
-  const [queue, health, voices] = await Promise.all([
+  const [queue, health, voices] = forViewer(ctx, await Promise.all([
     listQueue(workspaceId, parseQueueFilters(sp)),
     messagingHealth(workspaceId),
     listVoices(workspaceId),
-  ]);
+  ]));
 
   const byStatus = queue.counts;
 
