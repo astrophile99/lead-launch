@@ -9,6 +9,7 @@ import type { AuditSignals, WebsiteBrief } from "@/types";
 import { factsBlock, jsonParser, runAIJob } from "./ai-jobs";
 import { logActivity } from "./activity";
 import { latestOpportunity, refreshSuggestedTask } from "./opportunity";
+import type { ExtractedSite } from "./research";
 
 /**
  * Produces the website brief that the build agent works from.
@@ -28,6 +29,9 @@ Rules:
 - Reject template thinking. Decide a visual direction that suits THIS business and say why.
 - Do not propose a page the business has no content for.
 - Prefer fewer, better pages over a large sitemap.
+- If promisedInOutreach is given, the homepage must visibly deliver the fix that email offered:
+  it is shown on the call the email asked for. Say in ctaStrategy how it does.
+- If bookingNote is given, the booking buttons open their existing system; do not design a new one.
 
 Return a single JSON object with these keys: positioning, targetAudience, primaryGoal,
 secondaryGoals[], brandPersonality[], colorDirection, typographyDirection, designStyle,
@@ -112,9 +116,33 @@ export async function generateBrief(workspaceId: string, prospectId: string) {
   unknowns.push("Photography of the premises and team");
   unknowns.push("Current pricing, or whether pricing should be published at all");
 
+  // What the email promised, and what the practice already runs: the mockup
+  // is shown on the call the email offered, so it should show that fix, and a
+  // booking button should open the system they already pay for.
+  const [crawl, promised] = await Promise.all([
+    prisma.researchRecord.findUnique({
+      where: { businessId_source: { businessId: prospect.businessId, source: "crawl" } },
+      select: { dataJson: true },
+    }),
+    prisma.outreachMessage.findFirst({
+      where: { prospectId, channel: "email", sequenceStep: 0, status: { in: ["sent", "replied"] } },
+      orderBy: { sentAt: "desc" },
+      select: { subject: true, body: true },
+    }),
+  ]);
+  const site = crawl ? fromJson<ExtractedSite | null>(crawl.dataJson, null) : null;
+
   const facts = {
     businessName: prospect.business.name,
     category: industry.label,
+    promisedInOutreach: promised
+      ? { subject: promised.subject, email: promised.body.slice(0, 1500) }
+      : null,
+    existingBookingSystems: site?.bookingSystems ?? [],
+    bookingNote: site?.bookingSystems?.length
+      ? `They already take bookings through ${site.bookingSystems.join(" and ")}. Link the booking buttons to it rather than designing a new booking flow.`
+      : null,
+    privateTreatments: site?.privateTreatments ?? [],
     city: prospect.business.city,
     area: prospect.business.area,
     address: prospect.business.address,

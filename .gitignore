@@ -46,3 +46,7 @@ next-env.d.ts
 dev.db*
 /projects
 /src/generated
+
+# Outreach handoff: practice names, named contacts, their addresses and the
+# emails sent to them. Third-party personal data stays on this machine.
+/docs/handoff/

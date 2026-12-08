@@ -85,12 +85,23 @@ function composeAnalysis(f: MockFacts): string {
       ? "A focused rebuild that fixes the recorded findings and puts the primary action in reach on mobile."
       : "A small, fast site: services, proof, location and one obvious way to get in touch.",
     estimatedScope: str(f.estimatedScope, "To be set once the brief is approved."),
-    suggestedPricing: {
-      low: num(f.valueLow) ?? 0,
-      high: num(f.valueHigh) ?? 0,
-      currency: str(f.currency, "INR"),
-      rationale: "Derived from the industry value band and review volume in the scoring config.",
-    },
+    suggestedPricing: (() => {
+      const bands = (typeof f.priceBands === "object" && f.priceBands !== null ? f.priceBands : null) as Record<
+        string,
+        unknown
+      > | null;
+      const band = (bands?.[website ? "standard" : "starter"] ?? null) as Record<string, unknown> | null;
+      return band
+        ? {
+            low: num(band.low) ?? 0,
+            high: num(band.high) ?? 0,
+            currency: str(bands?.currency),
+            rationale: website
+              ? "Standard band from your price list: a rebuild that fixes the recorded findings."
+              : "Starter band from your price list: a first, small site.",
+          }
+        : { low: 0, high: 0, currency: "", rationale: "No price list is set." };
+    })(),
     recommendedChannel: str(f.recommendedChannel, "email"),
     groundedIn: [
       ...(rating != null ? [`Rating ${rating} from ${reviews ?? "unknown"} reviews`] : []),
@@ -102,7 +113,141 @@ function composeAnalysis(f: MockFacts): string {
   });
 }
 
+/** A stable number from text, so the same business always gets the same phrasing. */
+function seedOf(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function pickBy<T>(items: T[], seed: number, salt: number): T {
+  return items[(seed + salt * 7919) % items.length];
+}
+
+const hostOf = (url: string) => url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
+const lowerFirst = (t: string) => t.replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase());
+const noStop = (t: string) => t.trim().replace(/[.\s]+$/, "");
+
+type MockProblem = { id: string; problem: string; cost: string; fix: string };
+
+function problemsOf(f: MockFacts): MockProblem[] {
+  if (!Array.isArray(f.problems)) return [];
+  return (f.problems as unknown[])
+    .filter((p): p is Record<string, unknown> => typeof p === "object" && p !== null)
+    .map((p) => ({ id: str(p.id), problem: str(p.problem), cost: str(p.cost), fix: str(p.fix) }))
+    .filter((p) => p.problem);
+}
+
+const SUBJECT_BY_PROBLEM: Record<string, (name: string) => string> = {
+  "paid-clicks-no-booking": () => "Booking from your Google Ads",
+  "paid-clicks-no-cta": (n) => `${n}'s ads and homepage`,
+  "not-mobile": (n) => `${n}'s site on a phone`,
+  "no-online-booking": (n) => `Online booking for ${n}`,
+  "broken-links": () => "A few broken links on your site",
+  "treatments-no-path": () => "Treatment enquiries on your site",
+  "phone-not-tappable": (n) => `Calling ${n} from a phone`,
+  slow: (n) => `${n}'s homepage speed`,
+  "not-secure": () => `The "Not secure" label on your site`,
+  stale: (n) => `${n}'s website`,
+  "no-website": (n) => `A website for ${n}`,
+};
+
+/**
+ * The middle of a first email: one problem, what it costs, the offer. The
+ * greeting, sign-off and opt-out line are added by the caller.
+ */
+function composeEmailCore(f: MockFacts): string {
+  const name = str(f.businessName, "your practice");
+  const website = str(f.website);
+  const city = str(f.city);
+  const seed = seedOf(`${name}|${city}|${website}`);
+  const avoid = str(f.avoidProblem);
+  const problems = problemsOf(f);
+  const item = problems.find((p) => p.id !== avoid) ?? problems[0] ?? null;
+  const observations = list(f.observations);
+  const problem = item?.problem || observations[0] || "";
+  const cost = item?.cost || "";
+  const fix = item?.fix || "a homepage that fixes this";
+  const strength = str(f.strength);
+  const sender = (typeof f.sender === "object" && f.sender !== null ? f.sender : {}) as Record<string, unknown>;
+  const offer = str(f.offer, "a free mockup of your homepage");
+  const where = website ? hostOf(website) : `${name}'s listing`;
+
+  const p1 = strength
+    ? `You have ${strength}, but ${lowerFirst(noStop(problem))}.`
+    : pickBy(
+        [
+          `I had a look at ${where}. ${problem}`,
+          `I was looking at ${name}'s site${city ? ` while researching practices in ${city}` : ""}. ${problem}`,
+          `Something I noticed on ${where}: ${lowerFirst(problem)}`,
+        ],
+        seed,
+        1,
+      );
+
+  const intro =
+    str(sender.intro) ||
+    (str(sender.company) ? `I run ${str(sender.company)}.` : str(sender.name) ? `I'm ${str(sender.name)}.` : "");
+  const p3 = `${intro ? `${intro} ` : ""}${pickBy(
+    [
+      `I'd like to make you ${offer}, built around ${fix}.`,
+      `For ${name}, I'd start with ${fix}, and I can show it to you first as ${offer}.`,
+      `I can make you ${offer}: ${fix}, using your own content, so you can judge it on your own site.`,
+    ],
+    seed,
+    3,
+  )}`;
+
+  const subject = (item && SUBJECT_BY_PROBLEM[item.id]?.(name)) ?? `${name}'s website`;
+  return JSON.stringify({
+    subject,
+    body: [p1, cost, p3].filter(Boolean).join("\n\n"),
+    problem: item?.id ?? null,
+    observations: item ? [item.problem] : observations.slice(0, 1),
+    _composedBy: "deterministic mock composer - assembled from stored observations only",
+  });
+}
+
+/** One paragraph restating the offer, for a follow-up in the same thread. */
+function composeEmailFollowUp(f: MockFacts): string {
+  const name = str(f.businessName, "your practice");
+  const website = str(f.website);
+  const seed = seedOf(`${name}|${website}|follow-up`);
+  const fix = str(f.fix, "the fix from my last email");
+  const offer = str(f.offer, "a free mockup of your homepage");
+  const body = pickBy(
+    [
+      `Following up in case my last email got buried. The offer stands: ${offer}, with ${fix}.`,
+      `Bringing this back to the top of your inbox in case it slipped past. I'm still happy to make ${name} ${offer}, with ${fix}.`,
+      `A short follow-up on my note about ${website ? hostOf(website) : name}. The free mockup is still on offer, with ${fix}.`,
+    ],
+    seed,
+    2,
+  );
+  return JSON.stringify({
+    subject: null,
+    body,
+    observations: [],
+    _composedBy: "deterministic mock composer - assembled from stored observations only",
+  });
+}
+
 function composeCopy(f: MockFacts): string {
+  // A revision needs a model to do anything worth calling a revision; without
+  // one, the words are kept and the result says so.
+  if (str(f.refinement) && str(f.currentBody)) {
+    return JSON.stringify({
+      subject: typeof f.currentSubject === "string" ? f.currentSubject : null,
+      body: str(f.currentBody),
+      changed: "No AI provider is configured, so the wording was kept as it was.",
+      _composedBy: "deterministic mock composer - no inference performed",
+    });
+  }
+  if (str(f.format) === "email-core") return composeEmailCore(f);
+  if (str(f.format) === "email-follow-up") return composeEmailFollowUp(f);
   const name = str(f.businessName, "there");
   const contact = str(f.contactName) || name;
   const channel = str(f.channel, "email");

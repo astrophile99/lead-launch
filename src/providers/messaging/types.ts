@@ -27,6 +27,12 @@ export type SendPayload = {
   body: string;
   /** Set when the channel requires a pre-approved template for this message. */
   template?: { name: string; language: string; variables: string[] } | null;
+  /**
+   * Email only: the message this one continues. A follow-up carries the first
+   * email's Message-ID here so it lands in the same thread, under the original,
+   * which is what "follow up in the same thread" means to the recipient.
+   */
+  thread?: { inReplyTo: string; references: string[] } | null;
 };
 
 export type SendOutcome =
@@ -35,6 +41,8 @@ export type SendOutcome =
       /** Provider message id, stored so delivery webhooks can be matched later. */
       externalId: string | null;
       detail: string;
+      /** The conversation id, where the provider has one (SMTP: the first Message-ID). */
+      threadId?: string | null;
     }
   | {
       status: "manual";

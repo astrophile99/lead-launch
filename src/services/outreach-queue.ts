@@ -3,11 +3,16 @@ import { AppError } from "@/lib/errors";
 import { fromJson } from "@/lib/json";
 import { CHANNEL_LABEL } from "@/config/outreach";
 import { normaliseStage } from "@/config/pipeline";
-import { gmail, resolveTransport } from "@/providers/messaging";
+import { FOLLOW_UP_WORKING_DAYS } from "@/config/sending";
+import { workingDaysBefore } from "@/lib/zoned-time";
+import { gmail, resolveTransport, type SendPayload } from "@/providers/messaging";
 import type { OutreachChannel } from "@/types";
 import { logActivity } from "./activity";
+import { assertEmailAllowed } from "./compliance";
 import { assertNotOptedOut, identifierFor } from "./optouts";
 import { refreshSuggestedTask } from "./opportunity";
+import { getSendingPolicy, assertCanSendEmail } from "./sending";
+import { assertDistinctEnough, measureUniqueness, readUniqueness, recordUniqueness } from "./uniqueness";
 
 /**
  * The unified outreach queue.
@@ -41,6 +46,7 @@ export const QUEUE_STATES = [
   "sent",
   "failed",
   "replied",
+  "bounced",
   "opted-out",
 ] as const;
 
@@ -76,6 +82,11 @@ export const QUEUE_STATE_META: Record<
     tone: "danger",
   },
   replied: { label: "Replied", hint: "They wrote back.", tone: "ok" },
+  bounced: {
+    label: "Bounced",
+    hint: "It was sent, and the recipient's server returned it. The address does not work.",
+    tone: "danger",
+  },
   "opted-out": {
     label: "Withdrawn",
     hint: "The recipient opted out, so the draft was withdrawn.",
@@ -124,6 +135,8 @@ export type QueueRow = {
   provider: string | null;
   model: string | null;
   observations: string[];
+  /** How close this email is to the nearest other business's email. */
+  uniqueness: { score: number; limit: number; similarTo: string | null } | null;
   failureReason: string | null;
   externalId: string | null;
   threadId: string | null;
@@ -136,7 +149,24 @@ export type QueueRow = {
   stage: string;
 };
 
-const FOLLOW_UP_AFTER_DAYS = 4;
+/**
+ * Sent first messages whose one follow-up is due: no reply, nothing sent or
+ * drafted after them, and at least four working days old. One follow-up, in
+ * the same thread, then stop - a third email to someone who did not answer
+ * two is how a sender gets reported.
+ */
+export async function followUpDueWhere(workspaceId: string, now = new Date()) {
+  const policy = await getSendingPolicy(workspaceId);
+  return {
+    status: "sent",
+    sequenceStep: 0,
+    sentAt: { lt: workingDaysBefore(now, FOLLOW_UP_WORKING_DAYS, policy.timezone) },
+    prospect: {
+      workspaceId,
+      messages: { none: { sequenceStep: { gt: 0 }, status: { not: "opted-out" } } },
+    },
+  };
+}
 
 export async function listQueue(
   workspaceId: string,
@@ -146,18 +176,16 @@ export async function listQueue(
   const page = Math.max(1, opts.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, opts.pageSize ?? 40));
 
-  const where: Record<string, unknown> = { prospect: { workspaceId } };
+  let where: Record<string, unknown> = { prospect: { workspaceId } };
 
   if (filters.state === "needs-review") where.status = "draft";
-  else if (filters.state === "follow-up-due") {
-    where.status = "sent";
-    where.sentAt = { lt: new Date(Date.now() - FOLLOW_UP_AFTER_DAYS * 86_400_000) };
-  } else if (filters.state !== "all") where.status = filters.state;
+  else if (filters.state === "follow-up-due") where = await followUpDueWhere(workspaceId);
+  else if (filters.state !== "all") where.status = filters.state;
 
   if (filters.channel !== "all") where.channel = filters.channel;
   if (filters.q) {
     where.prospect = {
-      workspaceId,
+      ...(where.prospect as Record<string, unknown>),
       business: { name: { contains: filters.q } },
     };
   }
@@ -209,6 +237,7 @@ function toQueueRow(m: {
   provider: string | null;
   model: string | null;
   observationsJson: string | null;
+  uniquenessJson?: string | null;
   failureReason: string | null;
   externalId: string | null;
   threadId: string | null;
@@ -240,6 +269,10 @@ function toQueueRow(m: {
     provider: m.provider,
     model: m.model,
     observations: fromJson<string[]>(m.observationsJson, []),
+    uniqueness: (() => {
+      const u = readUniqueness(m.uniquenessJson ?? null);
+      return u ? { score: u.score, limit: u.limit, similarTo: u.similarTo?.businessName ?? null } : null;
+    })(),
     failureReason: m.failureReason,
     externalId: m.externalId,
     threadId: m.threadId,
@@ -254,6 +287,35 @@ function toQueueRow(m: {
 }
 
 export type { MessageWithProspect };
+
+/**
+ * Approved emails, in the order the paced sender should take them: follow-ups
+ * first (they are already due), then first emails in the order they were
+ * approved.
+ */
+export async function approvedEmailsInOrder(workspaceId: string) {
+  const rows = await prisma.outreachMessage.findMany({
+    where: { prospect: { workspaceId }, channel: "email", status: "approved" },
+    orderBy: [{ sequenceStep: "desc" }, { approvedAt: "asc" }],
+    take: 60,
+    select: {
+      id: true,
+      prospectId: true,
+      subject: true,
+      recipient: true,
+      sequenceStep: true,
+      prospect: { select: { business: { select: { name: true } } } },
+    },
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    prospectId: r.prospectId,
+    businessName: r.prospect.business.name,
+    recipient: r.recipient,
+    subject: r.subject,
+    followUp: r.sequenceStep > 0,
+  }));
+}
 
 /* ------------------------------------------------------------------ edit */
 
@@ -357,6 +419,19 @@ export async function editMessage(
     meta: { messageId },
   });
 
+  // Re-measured so the queue shows how the edited words compare; the gate
+  // itself runs at approval.
+  if (message.channel === "email") {
+    const u = await measureUniqueness(workspaceId, {
+      messageId,
+      prospectId: message.prospectId,
+      body,
+      sequenceStep: message.sequenceStep,
+      against: "all",
+    });
+    await recordUniqueness(messageId, u);
+  }
+
   return updated;
 }
 
@@ -388,23 +463,33 @@ export async function approveForSend(workspaceId: string, messageId: string) {
     message.prospect.business,
   );
 
+  if (message.channel === "email") {
+    // The law of the recipient's country, checked again here because the
+    // legal form can be corrected between drafting and approval.
+    await assertEmailAllowed(workspaceId, message.prospectId, message.prospect.business);
+    // Every email is written for one business. A near-copy of another is held.
+    await assertDistinctEnough(workspaceId, message.id);
+  }
+
   const recipient =
     message.recipient ??
     identifierFor(message.channel as OutreachChannel, message.prospect.business);
 
-  // Create the real provider-side draft at approval time, so an approved Gmail
-  // message exists in the operator's own Drafts folder and can be inspected,
-  // edited or deleted from Gmail itself.
+  const provider = await resolveTransport(workspaceId, message.channel as OutreachChannel);
+
+  // With Gmail as the transport, create the real draft at approval time, so an
+  // approved message exists in the operator's own Drafts folder and can be
+  // inspected, edited or deleted from Gmail itself. SMTP has no drafts:
+  // approval there is the local decision alone.
   let draftId = message.draftId;
   let threadId = message.threadId;
-  let transport = message.transport;
+  const transport = provider.id;
 
-  if (message.channel === "email" && (await gmail.isConfigured(workspaceId))) {
-    transport = "gmail";
+  if (message.channel === "email" && provider.id === "gmail") {
     try {
       const target = {
         name: message.prospect.business.name,
-        email: message.prospect.business.email,
+        email: recipient,
         phone: null,
         handle: null,
         externalId: message.threadId,
@@ -526,12 +611,38 @@ export async function sendApproved(
     message.prospect.business,
   );
 
+  const isEmail = message.channel === "email";
+  if (isEmail) await assertEmailAllowed(workspaceId, message.prospectId, message.prospect.business);
+
   const provider = await resolveTransport(workspaceId, message.channel as OutreachChannel);
 
-  await prisma.outreachMessage.update({
-    where: { id: messageId },
+  // Claim the message. Conditional on it still being approved, so a double
+  // click, or two tabs, cannot send the same email twice.
+  const claimed = await prisma.outreachMessage.updateMany({
+    where: { id: messageId, status: "approved" },
     data: { status: "sending", transport: provider.id, failureReason: null },
   });
+  if (claimed.count !== 1) {
+    throw new AppError({
+      kind: "conflict",
+      message: "This message is already being sent.",
+      remedy: "Refresh the outreach queue.",
+    });
+  }
+
+  // The daily cap, the window and the gap. Only for a transport that actually
+  // transmits: a hand-sent email never passes through the app's mailbox.
+  if (isEmail && !provider.manualOnly) {
+    try {
+      await assertCanSendEmail(workspaceId, messageId);
+    } catch (e) {
+      await prisma.outreachMessage.update({
+        where: { id: messageId },
+        data: { status: "approved" },
+      });
+      throw e;
+    }
+  }
 
   try {
     let externalId: string | null = null;
@@ -549,13 +660,21 @@ export async function sendApproved(
       const outcome = await provider.send(workspaceId, {
         to: {
           name: message.prospect.business.name,
-          email: message.prospect.business.email,
+          // The address frozen at draft time is the one the operator saw and
+          // approved. Re-reading the business here could send elsewhere.
+          email: isEmail
+            ? (message.recipient ?? message.prospect.business.email)
+            : message.prospect.business.email,
           phone: message.prospect.business.phone,
           handle: message.prospect.business.instagram,
           externalId: message.threadId,
         },
         subject: message.subject,
         body: message.body,
+        thread:
+          isEmail && provider.id === "smtp" && message.sequenceStep > 0
+            ? await threadFor(message.prospectId, messageId)
+            : null,
       });
 
       if (outcome.status === "manual") {
@@ -578,6 +697,7 @@ export async function sendApproved(
       }
 
       externalId = outcome.externalId;
+      threadId = outcome.threadId ?? threadId;
       detail = outcome.detail;
     }
 
@@ -645,6 +765,33 @@ export async function sendApproved(
     });
     throw e;
   }
+}
+
+/**
+ * The Message-IDs a follow-up must quote to land in the same conversation:
+ * every earlier email to this prospect that went out over SMTP, oldest first.
+ * Null when the first email went some other way (by hand, or through Gmail),
+ * since there is then no header to quote.
+ */
+async function threadFor(
+  prospectId: string,
+  messageId: string,
+): Promise<SendPayload["thread"]> {
+  const earlier = await prisma.outreachMessage.findMany({
+    where: {
+      prospectId,
+      id: { not: messageId },
+      channel: "email",
+      transport: "smtp",
+      sentAt: { not: null },
+      externalId: { not: null },
+    },
+    orderBy: { sentAt: "asc" },
+    select: { externalId: true },
+  });
+  const ids = [...new Set(earlier.map((m) => m.externalId!).filter(Boolean))];
+  if (ids.length === 0) return null;
+  return { inReplyTo: ids[ids.length - 1], references: ids };
 }
 
 /** Puts a failed message back in the queue for another attempt. */

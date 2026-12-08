@@ -138,6 +138,23 @@ model Business {
   rating      Float?
   reviewCount Int?
 
+  /// Cold-email law in some countries (UK PECR, Ireland) turns on legal form:
+  /// a company may be emailed, a sole trader or ordinary partnership may not.
+  /// "unknown" blocks email there until something or someone has checked.
+  legalForm          String    @default("unknown") // limited | llp | public_body | sole_trader | partnership | unknown
+  /// Where the legal form came from: site | companies-house | manual | import
+  legalFormSource    String?
+  /// The evidence itself: the line quoted from the site, or a register URL.
+  legalFormEvidence  String?
+  /// The registered name, e.g. "Trinity Dental Practice Limited".
+  legalEntityName    String?
+  companyNumber      String?
+  legalFormCheckedAt DateTime?
+  /// Who to greet, e.g. "Dr Patel" or "Sarah". Set by a person from the
+  /// practice's own team page; never guessed, so an email with none on record
+  /// opens with a plain "Hello".
+  contactName        String?
+
   hoursJson    String? // JSON: Record<weekday, string>
   servicesJson String? // JSON: string[]
   imagesJson   String? // JSON: string[]
@@ -568,6 +585,10 @@ model OutreachMessage {
   /// The provider's own draft id, where the provider has real drafts (Gmail).
   draftId       String?
   costUsd       Float?
+  /// JSON: how close this text is to the nearest other email in the
+  /// workspace ({ score, comparedWith, similarTo }). Every email should be
+  /// written for one business; a near-copy is held back from approval.
+  uniquenessJson String?
   templateName  String?
   variablesJson String?
   deliveredAt   DateTime?
@@ -621,7 +642,9 @@ model Task {
   prospectId  String?
 
   title       String
-  kind        String    @default("manual") // manual | suggested
+  /// What to do and anything to check first, e.g. the TPS reminder on a call.
+  detail      String?
+  kind        String    @default("manual") // manual | suggested | call
   status      String    @default("open") // open | done | dismissed
   dueAt       DateTime?
   completedAt DateTime?

@@ -57,6 +57,11 @@ export type DiscoveryResult = {
   attribution?: string | null;
   /** Anything the caller should know about coverage or gaps in this result. */
   notes?: string[];
+  /**
+   * What the provider billed for this page, in its own units (Scavio credits),
+   * where that differs from one request. Counted by the runner.
+   */
+  billedUnits?: number;
 };
 
 // --------------------------------------------------------------------- audit
@@ -342,4 +347,27 @@ export type BuildOptionsView = {
   recommended: { provider: string; model: string; reason: string } | null;
   storage: { label: string; durable: boolean; detail: string };
   visualQaAvailable: boolean;
+};
+
+/* ------------------------------------------------------- compliance, price */
+
+/** Per-country overrides of the cold-email rules, keyed by ISO 3166 alpha-2. */
+export type CountryRuleOverrides = Record<string, "allow" | "block">;
+
+/**
+ * The studio's own price list, in its own currency.
+ *
+ * Quoted figures come only from here. With none configured, a proposal shows
+ * a gap rather than a number the model made up.
+ */
+export type PricingBands = {
+  currency: string;
+  /** Small fixes: one landing page, a booking button, the mobile layout. */
+  starter: { low: number; high: number };
+  /** A rebuilt site with booking and treatment pages. */
+  standard: { low: number; high: number };
+  /** A larger site with landing pages per treatment and enquiry tracking. */
+  premium: { low: number; high: number };
+  /** Optional monthly retainer for updates and landing pages. */
+  monthly?: { low: number; high: number } | null;
 };

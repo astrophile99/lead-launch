@@ -11,6 +11,14 @@ import { gmail, GOOGLE_SCOPES } from "@/providers/messaging";
 import { storageHealth } from "@/providers/storage";
 import { cacheEffectiveness, getUsage } from "@/services/provider-usage";
 import { GmailSettings } from "@/components/features/GmailSettings";
+import {
+  CountryRulesTable,
+  PricingForm,
+  SenderForm,
+  SendingPolicyForm,
+} from "@/components/features/OutreachSettingsForms";
+import { JURISDICTIONS } from "@/config/jurisdictions";
+import { normalisePolicy } from "@/lib/sending-policy";
 import { QueryTabs } from "@/components/ui/Tabs";
 import { IntegrationGroupCard } from "@/components/features/IntegrationCard";
 import { InstagramForm, WhatsAppForm } from "@/components/features/MetaChannelForms";
@@ -77,6 +85,9 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
   // integration that has real setup of its own, then the knobs.
   const tabs = [
     { id: "integrations", label: "Integrations", count: connected },
+    { id: "sending", label: "Sending" },
+    { id: "compliance", label: "Compliance" },
+    { id: "pricing", label: "Pricing" },
     { id: "gmail", label: "Gmail" },
     { id: "whatsapp", label: "WhatsApp" },
     { id: "instagram", label: "Instagram" },
@@ -111,6 +122,51 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
       <QueryTabs basePath="/settings" current={tab} tabs={tabs} />
 
       <div className="mt-5">
+        {tab === "sending" ? (
+          <div className="grid gap-5 xl:grid-cols-2">
+            <SendingPolicyForm policy={normalisePolicy(settings.sendingPolicy)} readOnly={ctx.role === "viewer"} />
+            <SenderForm
+              readOnly={ctx.role === "viewer"}
+              sender={{
+                senderName: settings.senderName,
+                senderCompany: settings.senderCompany,
+                senderWebsite: settings.senderWebsite,
+                senderIntro: settings.senderIntro,
+                senderPostalAddress: settings.senderPostalAddress,
+                outreachOffer: settings.outreachOffer,
+                outreachCta: settings.outreachCta,
+                optOutLine: settings.optOutLine,
+              }}
+            />
+          </div>
+        ) : null}
+
+        {tab === "compliance" ? (
+          <CountryRulesTable
+            readOnly={ctx.role === "viewer"}
+            rows={JURISDICTIONS.map((j) => ({
+              code: j.code,
+              name: j.name,
+              law: j.law,
+              rule: j.rule,
+              summary: j.summary,
+              sourceUrl: j.sourceUrl,
+              override: settings.countryRules[j.code] ?? null,
+            }))}
+          />
+        ) : null}
+
+        {tab === "pricing" ? (
+          <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+            <PricingForm bands={settings.pricingBands} readOnly={ctx.role === "viewer"} />
+            <InfoNote>
+              <strong className="font-semibold">Quote after the call, never on it.</strong> Send a
+              fixed quote within a day. The sales angle on each prospect picks one of these bands for
+              the scope it sees; with no bands set it shows a gap instead of a number.
+            </InfoNote>
+          </div>
+        ) : null}
+
         {tab === "integrations" ? (
           <div className="grid gap-5 xl:grid-cols-2">
             {groups.map((g) => (

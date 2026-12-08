@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { estimateCampaignCostAction, launchCampaignAction } from "@/app/actions";
 import { INDUSTRY_OPTIONS } from "@/config/industries";
+import { discoveryRuleFor, jurisdictionFor } from "@/config/jurisdictions";
 import { useToast } from "@/components/ui/Toast";
 import {
   Badge,
@@ -19,7 +20,22 @@ import {
 } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
 
-const CITIES = ["Mumbai", "Pune", "Bengaluru", "Delhi", "Hyderabad", "Chennai"];
+const CITIES = [
+  "London",
+  "Manchester",
+  "Birmingham",
+  "Leeds",
+  "Bristol",
+  "Liverpool",
+  "Sheffield",
+  "Nottingham",
+  "Glasgow",
+  "Edinburgh",
+  "Mumbai",
+  "Pune",
+  "Bengaluru",
+  "Delhi",
+];
 
 const STEPS = [
   { id: "target", label: "Target" },
@@ -40,6 +56,8 @@ export type ProviderChoice = {
   reputationFilters: boolean;
   /** Preset categories this source has no structured way to search. */
   unsupportedCategories: string[];
+  /** Billed per page of results; null for a free source. */
+  pricing?: { pageSize: number; maxPages: number; usdPerPage: number } | null;
 };
 
 type Form = {
@@ -60,8 +78,8 @@ type Form = {
 
 const INITIAL: Form = {
   category: "Dental",
-  country: "India",
-  city: "Mumbai",
+  country: "United Kingdom",
+  city: "Manchester",
   area: "",
   targetCount: 25,
   minRating: "",
@@ -113,19 +131,26 @@ function failureTitle(kind: string, providerId: string): string {
   }
 }
 
+export type WizardInitial = Partial<Pick<Form, "category" | "country" | "city" | "targetCount">>;
+
 export function CampaignWizard({
   providers,
   analysisRoute,
+  initial,
+  countryRules = {},
 }: {
   providers: ProviderChoice[];
   analysisRoute: { provider: string; model: string; isMock: boolean };
+  /** From the lead pool's "search for more" link, or the last campaign. */
+  initial?: WizardInitial;
+  countryRules?: Record<string, "allow" | "block">;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [pending, start] = useTransition();
 
   const [step, setStep] = useState<StepId>("target");
-  const [form, setForm] = useState<Form>(INITIAL);
+  const [form, setForm] = useState<Form>({ ...INITIAL, ...initial });
   const [providerId, setProviderId] = useState(
     providers.find((p) => !p.isMock && p.configured)?.id ?? providers[0]?.id ?? "mock",
   );
@@ -153,6 +178,17 @@ export function CampaignWizard({
   const categoryUnsupported = Boolean(
     provider?.unsupportedCategories?.includes(form.category),
   );
+  // The law of the country being searched, shown before anything is fetched:
+  // a list of businesses you may not email is money spent on a liability.
+  const law = discoveryRuleFor(form.country);
+  const lawCode = jurisdictionFor(form.country)?.code ?? form.country.trim().toUpperCase();
+  const lawOverride = countryRules[lawCode] ?? null;
+  const pages = provider?.pricing
+    ? Math.min(provider.pricing.maxPages, Math.max(1, Math.ceil(form.targetCount / provider.pricing.pageSize)))
+    : 0;
+  const providerCost = provider?.pricing
+    ? `${pages} page${pages === 1 ? "" : "s"} of ${provider.pricing.pageSize}, about $${(pages * provider.pricing.usdPerPage).toFixed(2)} at most`
+    : null;
 
   function goto(next: StepId) {
     setError(null);
@@ -311,6 +347,19 @@ export function CampaignWizard({
                 />
               </Field>
             </div>
+
+            <InfoNote tone={lawOverride === "block" ? "danger" : lawOverride === "allow" ? "ok" : law.tone}>
+              <strong className="font-semibold">{law.title}.</strong> {law.body}
+              {lawOverride === "allow" ? " You have allowed this country in Settings." : ""}
+              {lawOverride === "block"
+                ? " You have switched this country off in Settings, so the search will be refused."
+                : ""}{" "}
+              {law.sourceUrl ? (
+                <a href={law.sourceUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+                  Source
+                </a>
+              ) : null}
+            </InfoNote>
 
             <Field
               label="How many prospects"
@@ -472,9 +521,14 @@ export function CampaignWizard({
                     {p.isMock
                       ? "Deterministic demo businesses. No external service is called."
                       : p.configured
-                        ? "Real businesses from the live API."
+                        ? p.pricing
+                          ? `Real businesses from the live API, billed per page of ${p.pricing.pageSize}.`
+                          : "Real businesses from the live API, free."
                         : "Add the API key in Settings → Integrations to enable this."}
                   </p>
+                  {p.id === providerId && providerCost ? (
+                    <p className="mt-1 text-[11.5px] text-ink-2 leading-snug">For {form.targetCount}: {providerCost}.</p>
+                  ) : null}
                 </button>
               ))}
             </div>

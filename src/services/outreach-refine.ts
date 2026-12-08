@@ -6,8 +6,13 @@ import {
   REFINEMENT_LABEL,
   type Refinement,
 } from "@/config/outreach";
+import { assembleEmail, coreOf, frameLines } from "@/lib/email-frame";
+import type { OutreachVariant } from "@/types";
 import { factsBlock, jsonParser, runAIJob } from "./ai-jobs";
 import { logActivity } from "./activity";
+import { emailFrameFor, rewriteEmail } from "./outreach";
+import { getSettings } from "./settings";
+import { measureUniqueness, recordUniqueness } from "./uniqueness";
 import { getActiveVoice, voiceInstructions } from "./voice";
 
 /**
@@ -31,6 +36,11 @@ Absolute rules, unchanged by the revision requested:
 
 Return a single JSON object: { "subject": string|null, "body": string, "changed": string }
 where "changed" is one short sentence describing what you actually altered.`;
+
+const EMAIL_NOTE = `
+
+This is the middle of an email. The greeting, the call to action, the sign-off and the opt-out line
+are added after your text, so return only these paragraphs, revised, without any of those.`;
 
 export type RefineResult = {
   subject: string | null;
@@ -66,6 +76,54 @@ export async function refineMessage(
 
   const voice = await getActiveVoice(workspaceId);
   const observations = fromJson<string[]>(message.observationsJson, []);
+  const isEmail = message.channel === "email";
+
+  // An email is regenerated through the drafting path, so a rewrite gets the
+  // same law check, the same research and the same sameness check as a draft.
+  if (isEmail && refinement === "regenerate") {
+    const fresh = await rewriteEmail(workspaceId, message.prospectId, message.variant as OutreachVariant);
+    await prisma.outreachMessage.update({
+      where: { id: messageId },
+      data: {
+        subject: fresh.subject,
+        body: fresh.body,
+        status: "draft",
+        approvedAt: null,
+        provider: fresh.outcome.provider,
+        model: fresh.outcome.model,
+        aiJobId: fresh.outcome.jobId,
+        voiceId: voice.id === "builtin" ? null : voice.id,
+        observationsJson: toJson(fresh.observations),
+        uniquenessJson: toJson(fresh.uniqueness),
+        generatedByAI: true,
+      },
+    });
+    await prisma.outreachEvent.create({
+      data: { messageId, type: "created", detail: "Revised (Regenerate): written again from the research." },
+    });
+    await logActivity({
+      workspaceId,
+      prospectId: message.prospectId,
+      type: "outreach.drafted",
+      message: "Email regenerated. Approval was reset.",
+      meta: { messageId, refinement },
+    });
+    return {
+      subject: fresh.subject,
+      body: fresh.body,
+      changed: "Written again from the research.",
+      isMock: fresh.outcome.isMock,
+    };
+  }
+
+  // Other revisions touch only the words written for this business; the
+  // greeting, call to action, sign-off and opt-out line stay the sender's own.
+  const frame = isEmail
+    ? emailFrameFor(await getSettings(workspaceId), message.prospect.business, {
+        followUp: message.sequenceStep > 0,
+      })
+    : null;
+  const currentBody = frame ? coreOf(message.body, frameLines(frame)) : message.body;
 
   const outcome = await runAIJob<{ subject: string | null; body: string; changed: string }>({
     workspaceId,
@@ -75,7 +133,7 @@ export async function refineMessage(
     entityId: message.prospectId,
     inputSummary: { messageId, refinement, channel: message.channel },
     request: {
-      system: `${SYSTEM}\n\n--- How this sender writes ---\n${voiceInstructions(voice)}`,
+      system: `${SYSTEM}${frame ? EMAIL_NOTE : ""}\n\n--- How this sender writes ---\n${voiceInstructions(voice)}`,
       json: true,
       temperature: refinement === "regenerate" ? 0.8 : 0.5,
       maxTokens: 1200,
@@ -90,7 +148,7 @@ export async function refineMessage(
             channel: message.channel,
             variant: message.variant,
             currentSubject: message.subject,
-            currentBody: message.body,
+            currentBody,
             observations,
             refinement,
           })}`,
@@ -99,7 +157,9 @@ export async function refineMessage(
     },
     parse: jsonParser((v) => {
       const o = v as Record<string, unknown>;
-      const body = typeof o.body === "string" ? o.body.trim() : "";
+      const raw = typeof o.body === "string" ? o.body.trim() : "";
+      const core = frame ? coreOf(raw, frameLines(frame)) : raw;
+      const body = frame && core ? assembleEmail(core, frame) : core;
       if (!body) {
         throw new AppError({
           kind: "provider-error",
@@ -131,6 +191,17 @@ export async function refineMessage(
       observationsJson: toJson(observations),
     },
   });
+
+  if (isEmail) {
+    const u = await measureUniqueness(workspaceId, {
+      messageId,
+      prospectId: message.prospectId,
+      body: outcome.value.body,
+      sequenceStep: message.sequenceStep,
+      against: "all",
+    });
+    await recordUniqueness(messageId, u);
+  }
 
   await prisma.outreachEvent.create({
     data: {

@@ -47,9 +47,10 @@ export const VARIANT_LABEL: Record<(typeof VARIANTS)[number], string> = {
 /** The full sequence, with the gap suggested between each step. */
 export const SEQUENCE: { variant: (typeof VARIANTS)[number]; label: string; waitDays: number }[] = [
   { variant: "normal", label: "First message", waitDays: 0 },
-  { variant: "followup1", label: "Follow-up 1", waitDays: 4 },
-  { variant: "followup2", label: "Follow-up 2", waitDays: 9 },
-  { variant: "final", label: "Final follow-up", waitDays: 16 },
+  // One follow-up, in the same thread, four working days later, then stop.
+  // A third email to someone who did not answer two is how a sender gets
+  // reported. The wait is counted in working days: see FOLLOW_UP_WORKING_DAYS.
+  { variant: "followup1", label: "Follow-up", waitDays: 4 },
 ];
 
 /* ------------------------------------------------------------ refinements */

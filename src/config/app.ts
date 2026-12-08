@@ -144,6 +144,22 @@ export const appConfig = {
   businessData: {
     googlePlaces: env("GOOGLE_PLACES_API_KEY"),
     serpapi: env("SERPAPI_API_KEY"),
+    /**
+     * Scavio's Google Maps search. Billed per credit (one page of 20 results
+     * is normally one credit). Absent, the provider is listed as not
+     * configured and discovery uses the free layers.
+     */
+    scavio: env("SCAVIO_API_KEY"),
+  },
+
+  /**
+   * UK Companies House public data API. Free with a key from
+   * developer.company-information.service.gov.uk. Absent, a company number
+   * found on a practice's own site is still recorded, just not confirmed
+   * against the register.
+   */
+  companiesHouse: {
+    apiKey: env("COMPANIES_HOUSE_API_KEY"),
   },
 
   audit: {
@@ -158,8 +174,51 @@ export const appConfig = {
   },
 
   email: {
+    /**
+     * Resend's acceptable-use policy forbids cold outreach, so this key is
+     * never used to send prospecting email. It is reported in Settings and
+     * nothing more.
+     */
     resendKey: env("RESEND_API_KEY"),
-    fromAddress: env("OUTREACH_FROM_EMAIL"),
+    /** The address outreach is sent from. Falls back to SMTP_USER. */
+    fromAddress: env("OUTREACH_FROM_EMAIL") ?? env("SMTP_USER"),
+    /** Display name on outgoing mail, e.g. "Sam". */
+    fromName: env("OUTREACH_FROM_NAME"),
+  },
+
+  /**
+   * Your own mailbox over SMTP (Zoho: smtppro.zoho.in, 465, SSL). This is the
+   * outreach transport: mail goes out from the account you read replies in.
+   * With any of host, user or password missing, email outreach falls back to
+   * Gmail if connected, and otherwise stays "send by hand".
+   */
+  smtp: {
+    host: env("SMTP_HOST"),
+    port: int("SMTP_PORT", 465),
+    /** TLS from the first byte. Defaults to true on 465, STARTTLS otherwise. */
+    get secure(): boolean {
+      return bool("SMTP_SECURE", int("SMTP_PORT", 465) === 465);
+    },
+    user: env("SMTP_USER"),
+    /** An app-specific password. Never your main login password. */
+    pass: env("SMTP_PASS"),
+    /**
+     * Zoho files mail sent over SMTP in your Sent folder by itself, so this is
+     * off by default. Turn it on for a server that does not, to Bcc yourself.
+     */
+    bccSelf: bool("SMTP_BCC_SELF", false),
+  },
+
+  /**
+   * The same mailbox over IMAP, read-only, to notice replies and bounces.
+   * Credentials default to the SMTP ones. Absent IMAP_HOST, replies are marked
+   * by hand.
+   */
+  imap: {
+    host: env("IMAP_HOST"),
+    port: int("IMAP_PORT", 993),
+    user: env("IMAP_USER") ?? env("SMTP_USER"),
+    pass: env("IMAP_PASS") ?? env("SMTP_PASS"),
   },
 
   whatsapp: {
@@ -296,13 +355,29 @@ export const capabilities = {
     return Boolean(appConfig.ai.anthropic || appConfig.ai.openai || appConfig.ai.gemini);
   },
   get hasBusinessDataKey() {
-    return Boolean(appConfig.businessData.googlePlaces || appConfig.businessData.serpapi);
+    return Boolean(
+      appConfig.businessData.googlePlaces ||
+        appConfig.businessData.serpapi ||
+        appConfig.businessData.scavio,
+    );
+  },
+  get hasSmtp() {
+    return Boolean(
+      appConfig.smtp.host && appConfig.smtp.user && appConfig.smtp.pass && appConfig.email.fromAddress,
+    );
+  },
+  get hasImap() {
+    return Boolean(appConfig.imap.host && appConfig.imap.user && appConfig.imap.pass);
   },
   get hasDeploymentKey() {
     return Boolean(appConfig.deployment.vercelToken || appConfig.deployment.netlifyToken);
   },
+  /**
+   * Whether the app itself can send outreach email. SMTP only: Resend is not
+   * an outreach transport, and Gmail is per workspace, so it is checked there.
+   */
   get hasEmail() {
-    return Boolean(appConfig.email.resendKey && appConfig.email.fromAddress);
+    return capabilities.hasSmtp;
   },
   get hasAuth() {
     return Boolean(appConfig.auth.supabaseUrl && appConfig.auth.supabaseAnonKey);

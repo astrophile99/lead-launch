@@ -3,9 +3,15 @@ import { prisma } from "@/db/client";
 import { getWorkspaceContext } from "@/db/workspace";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { listBusinessDataProviders } from "@/providers/business-data";
+import { SCAVIO_USD_PER_CREDIT } from "@/providers/business-data/scavio";
 import { resolveRoute } from "@/providers/ai/router";
 import { INDUSTRIES } from "@/config/industries";
-import { CampaignWizard, type ProviderChoice } from "@/components/features/CampaignWizard";
+import {
+  CampaignWizard,
+  type ProviderChoice,
+  type WizardInitial,
+} from "@/components/features/CampaignWizard";
+import { getSettings } from "@/services/settings";
 import {
   Badge,
   EmptyState,
@@ -29,17 +35,37 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "danger" | "neutral" | "info">
   cancelled: "warn",
 };
 
-export default async function DiscoverPage() {
+const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+export default async function DiscoverPage({ searchParams }: PageProps<"/discover">) {
+  const sp = await searchParams;
   const { workspaceId } = await getWorkspaceContext();
 
-  const [campaigns, analysis] = await Promise.all([
+  const [campaigns, analysis, settings] = await Promise.all([
     prisma.campaign.findMany({
       where: { workspaceId },
       orderBy: { createdAt: "desc" },
       take: 30,
     }),
     resolveRoute(workspaceId, "analysis"),
+    getSettings(workspaceId),
   ]);
+
+  // Prefilled from the lead pool's "search for more" link, else the last
+  // campaign, so a repeat search is one click rather than five fields.
+  const last = campaigns[0];
+  const category = one(sp.category);
+  const count = Number(one(sp.count));
+  const initial: WizardInitial = {
+    category:
+      category && INDUSTRIES.some((i) => i.label === category) ? category : (last?.category ?? undefined),
+    country: one(sp.country)?.slice(0, 60) || last?.country || undefined,
+    city: one(sp.city)?.slice(0, 80) || last?.city || undefined,
+    targetCount: Number.isInteger(count) && count >= 1 && count <= 200 ? count : undefined,
+  };
+  for (const k of Object.keys(initial) as (keyof WizardInitial)[]) {
+    if (initial[k] === undefined) delete initial[k];
+  }
 
   const providers: ProviderChoice[] = listBusinessDataProviders().map((p) => ({
     id: p.id,
@@ -52,6 +78,9 @@ export default async function DiscoverPage() {
     unsupportedCategories: INDUSTRIES.filter(
       (i) => p.canSearchCategory != null && !p.canSearchCategory(i.label),
     ).map((i) => i.label),
+    // Scavio bills a credit (about a cent) per page of 20; the others here
+    // are free or billed by Google on their own terms.
+    pricing: p.id === "scavio" ? { pageSize: 20, maxPages: 6, usdPerPage: SCAVIO_USD_PER_CREDIT } : null,
   }));
 
   return (
@@ -61,14 +90,18 @@ export default async function DiscoverPage() {
         description="Search a category and area, de-duplicate against everything already on file, and optionally audit each result as it lands."
       />
 
-      <CampaignWizard
-        providers={providers}
-        analysisRoute={{
-          provider: analysis.provider.id,
-          model: analysis.model,
-          isMock: analysis.provider.isMock,
-        }}
-      />
+      <div id="new-campaign" className="scroll-mt-20">
+        <CampaignWizard
+          providers={providers}
+          initial={initial}
+          countryRules={settings.countryRules}
+          analysisRoute={{
+            provider: analysis.provider.id,
+            model: analysis.model,
+            isMock: analysis.provider.isMock,
+          }}
+        />
+      </div>
 
       <Panel className="mt-5">
         <PanelHeader

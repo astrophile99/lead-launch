@@ -31,7 +31,7 @@ import {
   retryFailed,
   sendApproved,
 } from "@/services/outreach-queue";
-import { toAppError } from "@/lib/errors";
+import { AppError, toAppError } from "@/lib/errors";
 import { toJson } from "@/lib/json";
 import { getDeploymentProvider } from "@/providers/deployment";
 import { logActivity } from "@/services/activity";
@@ -60,10 +60,19 @@ import { readProjectFile } from "@/agents/website-builder";
 import { estimateCost } from "@/services/costs";
 import { getIntegrationGroups } from "@/services/integrations";
 import { listOptOuts, optOutBusiness, recordOptOut, removeOptOut } from "@/services/optouts";
-import { getMessagingProvider } from "@/providers/messaging";
+import { listMessagingProviders } from "@/providers/messaging";
+import { testImapConnection } from "@/providers/messaging/imap-inbox";
+import { companiesHouse } from "@/providers/company-registry";
 import { resolveRoute } from "@/providers/ai/router";
 import { analyseStyle, deleteVoice, saveVoice, type Voice } from "@/services/voice";
 import { refineMessage } from "@/services/outreach-refine";
+import { LEGAL_FORMS } from "@/config/jurisdictions";
+import { normalisePolicy, pacedGapMs } from "@/lib/sending-policy";
+import { isValidTimeZone } from "@/lib/zoned-time";
+import { verifyLegalForm, setLegalForm, type LegalFormCheck } from "@/services/compliance";
+import { getLeadPool, prepareLeads, skipLead, type LeadPool, type PrepareResult } from "@/services/lead-pool";
+import { checkReplies, type ReplyCheck } from "@/services/replies";
+import { getSendingPolicy, sendingStatus, type SendingStatus } from "@/services/sending";
 import type { AIProviderId } from "@/config/ai";
 import type { OutreachChannel, WebsiteBrief } from "@/types";
 
@@ -883,14 +892,16 @@ export async function testIntegrationAction(
 ): Promise<ActionResult<{ ok: boolean; detail: string }>> {
   return act(async (workspaceId) => {
     // Messaging transports know how to verify themselves against the live API.
-    const messaging = ["resend", "whatsapp-cloud", "instagram-graph"];
-    if (messaging.includes(itemId)) {
-      const channel: OutreachChannel =
-        itemId === "resend" ? "email" : itemId === "whatsapp-cloud" ? "whatsapp" : "instagram";
-      const result = await getMessagingProvider(channel).testConnection(workspaceId);
+    const transport = listMessagingProviders().find((p) => p.id === itemId);
+    if (transport) {
+      const result = await transport.testConnection(workspaceId);
       revalidatePath("/settings");
       return result;
     }
+
+    if (itemId === "imap") return testImapConnection();
+
+    if (itemId === "companies-house") return companiesHouse.testConnection();
 
     if (itemId === "database") {
       // A real round-trip, not a config read: the one check that can prove the
@@ -1135,8 +1146,12 @@ export async function draftSequenceAction(
     let created = 0;
     let failed = 0;
     // Sequential on purpose: each draft is a paid model call, and a partial
-    // sequence is more useful than a burst that trips a rate limit.
-    for (const variant of ["normal", "followup1", "followup2", "final"] as const) {
+    // sequence is more useful than a burst that trips a rate limit. An email
+    // follow-up is written once the first email has gone, from what it said,
+    // so for email the sequence starts with the first message alone.
+    const variants =
+      ch === "email" ? (["normal"] as const) : (["normal", "followup1", "followup2", "final"] as const);
+    for (const variant of variants) {
       try {
         await draftOutreach(workspaceId, prospectId, ch, variant);
         created++;
@@ -1487,7 +1502,7 @@ const bulkSendSchema = z.object({
  */
 export async function bulkSendApprovedAction(
   raw: unknown,
-): Promise<ActionResult<{ sent: number; manual: number; failed: number; details: string[] }>> {
+): Promise<ActionResult<{ sent: number; manual: number; failed: number; held: number; details: string[] }>> {
   return act(async (workspaceId) => {
     const input = bulkSendSchema.parse(raw);
     if (input.confirmedCount !== input.messageIds.length) {
@@ -1503,7 +1518,8 @@ export async function bulkSendApprovedAction(
     let failed = 0;
     const details: string[] = [];
 
-    for (const id of input.messageIds) {
+    let held = 0;
+    for (const [i, id] of input.messageIds.entries()) {
       try {
         await requireMessageAccess(id);
         const result = await sendApproved(workspaceId, id);
@@ -1513,13 +1529,21 @@ export async function bulkSendApprovedAction(
           details.push(result.detail);
         }
       } catch (e) {
+        const err = toAppError(e);
+        // The daily cap or the gap between sends: stop here and leave the
+        // rest approved, rather than collecting a refusal for each of them.
+        if (err.kind === "rate-limited") {
+          held = input.messageIds.length - i;
+          details.unshift(`${err.message} ${held} left approved, unsent. ${err.remedy}`);
+          break;
+        }
         failed += 1;
-        details.push(e instanceof Error ? e.message : "Unknown failure.");
+        details.push(err.message);
       }
     }
 
     revalidatePath("/outreach");
-    return { sent, manual, failed, details: [...new Set(details)].slice(0, 5) };
+    return { sent, manual, failed, held, details: [...new Set(details)].slice(0, 5) };
   });
 }
 
@@ -1534,5 +1558,271 @@ export async function getTimelineAction(prospectId: string) {
   return read(async (workspaceId) => {
     await requireProspectAccess(prospectId);
     return prospectTimeline(workspaceId, prospectId);
+  });
+}
+
+/* ------------------------------------------------------- today's leads */
+
+export async function getLeadPoolAction(): Promise<ActionResult<LeadPool>> {
+  return read((workspaceId) => getLeadPool(workspaceId));
+}
+
+/**
+ * Reads, checks and audits the best unprepared leads. Free work only (crawls,
+ * Companies House, audits), a batch at a time so it finishes inside one
+ * request; the button can be pressed again for the next batch.
+ */
+export async function prepareLeadsAction(limit?: number): Promise<ActionResult<PrepareResult>> {
+  return act(async (workspaceId) => {
+    const n = z.coerce.number().int().min(1).max(8).optional().parse(limit);
+    const result = await prepareLeads(workspaceId, { limit: n });
+    revalidatePath("/outreach");
+    return result;
+  });
+}
+
+export async function skipLeadAction(prospectId: string): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    await requireProspectAccess(prospectId);
+    await skipLead(workspaceId, prospectId);
+    revalidatePath("/outreach");
+    return undefined;
+  });
+}
+
+/* ------------------------------------------------------------- replies */
+
+export async function checkRepliesAction(): Promise<ActionResult<ReplyCheck>> {
+  return act(async (workspaceId) => {
+    assertRate(`replies:${workspaceId}`, 6, 60_000, "reply check");
+    const result = await checkReplies(workspaceId);
+    revalidatePath("/outreach");
+    return result;
+  });
+}
+
+/* ----------------------------------------------------------- legal form */
+
+export async function verifyLegalFormAction(prospectId: string): Promise<ActionResult<LegalFormCheck>> {
+  return act(async (workspaceId) => {
+    const { prospect } = await requireProspectAccess(prospectId);
+    const result = await verifyLegalForm(workspaceId, prospect.businessId);
+    revalidatePath(`/prospects/${prospectId}`);
+    revalidatePath("/outreach");
+    return result;
+  });
+}
+
+const legalFormSchema = z.object({
+  prospectId: z.string().min(1),
+  form: z.enum(LEGAL_FORMS),
+  evidence: z.string().trim().max(300).nullable().optional(),
+  companyNumber: z
+    .string()
+    .trim()
+    .max(12)
+    .regex(/^[A-Za-z0-9]*$/)
+    .nullable()
+    .optional(),
+  entityName: z.string().trim().max(160).nullable().optional(),
+  fromRegister: z.boolean().optional(),
+});
+
+export async function setLegalFormAction(raw: unknown): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    const input = legalFormSchema.parse(raw);
+    const { prospect } = await requireProspectAccess(input.prospectId);
+    await setLegalForm(workspaceId, prospect.businessId, {
+      form: input.form,
+      evidence: input.evidence ?? null,
+      companyNumber: input.companyNumber ?? null,
+      entityName: input.entityName ?? null,
+      fromRegister: input.fromRegister === true,
+    });
+    revalidatePath(`/prospects/${input.prospectId}`);
+    revalidatePath("/outreach");
+    return undefined;
+  });
+}
+
+/** The name an email greets ("Dr Smith"). Blank greets with "Hi there,". */
+export async function setContactNameAction(prospectId: string, contactName: string): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    const { prospect } = await requireProspectAccess(prospectId);
+    const name = z.string().trim().max(60).parse(contactName);
+    await prisma.business.update({
+      where: { id: prospect.businessId },
+      data: { contactName: name || null },
+    });
+    await logActivity({
+      workspaceId,
+      prospectId,
+      type: "prospect.note",
+      message: name ? `Contact name set to ${name}.` : "Contact name cleared.",
+    });
+    revalidatePath(`/prospects/${prospectId}`);
+    return undefined;
+  });
+}
+
+/* --------------------------------------------------------------- sending */
+
+export async function getSendingStatusAction(): Promise<ActionResult<SendingStatus>> {
+  return read((workspaceId) => sendingStatus(workspaceId));
+}
+
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use 24-hour time, like 09:00.");
+
+const sendingPolicySchema = z.object({
+  timezone: z.string().min(1).max(60),
+  // ISO weekdays: 1 is Monday, 7 is Sunday.
+  days: z.array(z.number().int().min(1).max(7)).max(7),
+  windowStart: clock,
+  windowEnd: clock,
+  minGapMinutes: z.coerce.number().int().min(1).max(120),
+  maxGapMinutes: z.coerce.number().int().min(1).max(240),
+  leadMultiplier: z.coerce.number().int().min(1).max(5),
+  schedule: z
+    .array(
+      z.object({
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        cap: z.coerce.number().int().min(0).max(200),
+        note: z.string().max(120).nullable().optional(),
+      }),
+    )
+    .max(20),
+});
+
+export async function updateSendingPolicyAction(raw: unknown): Promise<ActionResult<SendingStatus>> {
+  return act(async (workspaceId) => {
+    const input = sendingPolicySchema.parse(raw);
+    if (!isValidTimeZone(input.timezone)) {
+      throw new AppError({
+        kind: "invalid-input",
+        message: `"${input.timezone}" is not a time zone.`,
+        remedy: "Use a name like Europe/London or Asia/Kolkata.",
+      });
+    }
+    if (input.windowEnd <= input.windowStart) {
+      throw new AppError({
+        kind: "invalid-input",
+        message: "The window has to end after it starts.",
+        remedy: "Set an end time later than the start, in the recipients' time zone.",
+      });
+    }
+    const policy = normalisePolicy({
+      ...input,
+      maxGapMinutes: Math.max(input.minGapMinutes, input.maxGapMinutes),
+      schedule: input.schedule.map((s) => ({ from: s.from, cap: s.cap, note: s.note || undefined })),
+    });
+    await updateSettings(workspaceId, { sendingPolicy: policy });
+    revalidatePath("/settings");
+    revalidatePath("/outreach");
+    return sendingStatus(workspaceId);
+  });
+}
+
+const senderSchema = z.object({
+  senderName: z.string().trim().max(80),
+  senderCompany: z.string().trim().max(80),
+  senderWebsite: z.string().trim().max(120),
+  senderIntro: z.string().trim().max(240),
+  senderPostalAddress: z.string().trim().max(300),
+  outreachOffer: z.string().trim().min(10).max(240),
+  outreachCta: z.string().trim().min(10).max(240),
+  optOutLine: z.string().trim().min(10).max(200),
+});
+
+/** The sender's own words: every email's frame. */
+export async function updateOutreachSenderAction(raw: unknown): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    const input = senderSchema.parse(raw);
+    await updateSettings(workspaceId, input);
+    revalidatePath("/settings");
+    revalidatePath("/outreach");
+    return undefined;
+  });
+}
+
+export async function setCountryRuleAction(code: string, rule: string): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    const c = z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .parse(code);
+    const r = z.enum(["allow", "block", "default"]).parse(rule);
+    const settings = await getSettings(workspaceId);
+    const next = { ...settings.countryRules };
+    if (r === "default") delete next[c];
+    else next[c] = r;
+    await updateSettings(workspaceId, { countryRules: next });
+    revalidatePath("/settings");
+    revalidatePath("/discover");
+    revalidatePath("/outreach");
+    return undefined;
+  });
+}
+
+const band = z
+  .object({ low: z.coerce.number().min(0).max(10_000_000), high: z.coerce.number().min(0).max(10_000_000) })
+  .refine((b) => b.high >= b.low, "The high end must be at least the low end.");
+
+const pricingSchema = z
+  .object({
+    currency: z.string().regex(/^[A-Z]{3}$/, "Use a three-letter currency code, like USD."),
+    starter: band,
+    standard: band,
+    premium: band,
+    monthly: band.nullable().optional(),
+  })
+  .nullable();
+
+export async function updatePricingBandsAction(raw: unknown): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    const bands = pricingSchema.parse(raw);
+    await updateSettings(workspaceId, { pricingBands: bands ? { ...bands, monthly: bands.monthly ?? null } : null });
+    revalidatePath("/settings");
+    return undefined;
+  });
+}
+
+/**
+ * Sends one approved message, for the paced sender on the Outreach page.
+ *
+ * Returns how long to wait before the next one (a random gap inside the
+ * policy's range, so the sends do not land on a machine-regular beat), or,
+ * when the policy says not now, why and until when. The cap and the gap are
+ * enforced again inside `sendApproved`; this only lets the page wait politely
+ * instead of hammering a refusal.
+ */
+export async function sendOneApprovedAction(messageId: string): Promise<
+  ActionResult<
+    | { status: "sent"; detail: string; waitMs: number }
+    | { status: "manual"; detail: string; waitMs: 0 }
+    | { status: "paused"; detail: string; remedy: string; nextAllowedAt: string | null }
+  >
+> {
+  return act(async (workspaceId) => {
+    await requireMessageAccess(messageId);
+    try {
+      const result = await sendApproved(workspaceId, messageId);
+      revalidatePath("/outreach");
+      if (result.status === "sent") {
+        const policy = await getSendingPolicy(workspaceId);
+        return { status: "sent" as const, detail: result.detail, waitMs: pacedGapMs(policy) };
+      }
+      return { status: "manual" as const, detail: result.detail, waitMs: 0 as const };
+    } catch (e) {
+      const err = toAppError(e);
+      if (err.kind === "rate-limited" || (err.kind === "conflict" && err.retryable)) {
+        return {
+          status: "paused" as const,
+          detail: err.message,
+          remedy: err.remedy,
+          nextAllowedAt: err.detail ?? null,
+        };
+      }
+      throw err;
+    }
   });
 }

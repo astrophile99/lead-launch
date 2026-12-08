@@ -68,6 +68,7 @@ export type QueueRow = {
   provider: string | null;
   model: string | null;
   observations: string[];
+  uniqueness?: { score: number; limit: number; similarTo: string | null } | null;
   failureReason: string | null;
   externalId: string | null;
   threadId: string | null;
@@ -87,6 +88,7 @@ const STATUS_TONE: Record<string, Tone> = {
   sent: "ok",
   failed: "danger",
   replied: "ok",
+  bounced: "danger",
   "opted-out": "neutral",
 };
 
@@ -97,6 +99,7 @@ const STATUS_LABEL: Record<string, string> = {
   sent: "Sent",
   failed: "Failed",
   replied: "Replied",
+  bounced: "Bounced",
   "opted-out": "Withdrawn",
 };
 
@@ -239,6 +242,23 @@ function MessageCard({
               {STATUS_LABEL[row.status] ?? row.status}
             </Badge>
             {!row.generatedByAI ? <Badge tone="neutral">edited by you</Badge> : null}
+            {row.channel === "email" && row.uniqueness && row.uniqueness.similarTo ? (
+              row.uniqueness.score > row.uniqueness.limit ? (
+                <Badge
+                  tone="danger"
+                  title={`Every email should be written for one business. This one shares most of its wording with the email to ${row.uniqueness.similarTo}, so approval is held until it is rewritten.`}
+                >
+                  {Math.round(row.uniqueness.score * 100)}% like {row.uniqueness.similarTo}
+                </Badge>
+              ) : (
+                <Badge
+                  tone="ok"
+                  title={`Closest other email: ${row.uniqueness.similarTo}, ${Math.round(row.uniqueness.score * 100)}% alike, with the shared sign-off and offer left out.`}
+                >
+                  unique
+                </Badge>
+              )
+            ) : null}
             {row.provider === "mock" ? (
               <Badge tone="warn" title="Rearranged from stored observations by the deterministic composer. No model was called and nothing was inferred.">
                 composed, not written by a model
@@ -567,7 +587,9 @@ export function OutreachCenter({
                 </ul>
                 <InfoNote tone="warn">
                   Each of these was approved individually. This sends them one at a time and stops
-                  at the hourly rate limit; it cannot approve anything.
+                  at the daily cap or the gap between emails, leaving the rest approved; it cannot
+                  approve anything. To pace a day&apos;s emails automatically, use Send approved on the
+                  Today tab.
                 </InfoNote>
                 <div className="flex items-center gap-2">
                   <Button
@@ -591,10 +613,11 @@ export function OutreachCenter({
                           `${d.sent} sent`,
                           d.manual ? `${d.manual} need sending by hand` : "",
                           d.failed ? `${d.failed} failed` : "",
+                          d.held ? `${d.held} held for later` : "",
                         ]
                           .filter(Boolean)
                           .join(" · ");
-                        if (d.sent > 0 && d.failed === 0 && d.manual === 0) {
+                        if (d.sent > 0 && d.failed === 0 && d.manual === 0 && d.held === 0) {
                           toast.success("Sent", summary);
                         } else {
                           toast.warning(summary, d.details.join(" "));

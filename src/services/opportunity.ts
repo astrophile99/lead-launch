@@ -1,7 +1,7 @@
 import { prisma } from "@/db/client";
 import { AppError } from "@/lib/errors";
 import { fromJson, toJson } from "@/lib/json";
-import type { AuditScores, AuditSignals, OpportunityReason, SalesAngle } from "@/types";
+import type { AuditScores, AuditSignals, OpportunityReason, PricingBands, SalesAngle } from "@/types";
 import { factsBlock, jsonParser, runAIJob } from "./ai-jobs";
 import { logActivity } from "./activity";
 import { getSettings } from "./settings";
@@ -177,9 +177,52 @@ Return a single JSON object with exactly these keys:
 whyThisLead, whatToPitch, whatNotToSay (array of strings), openingLine, biggestProblem,
 suggestedSolution, estimatedScope, suggestedPricing {low, high, currency, rationale},
 recommendedChannel (one of email|whatsapp|instagram|linkedin|phone), groundedIn (array of the
-facts you actually used).`;
+facts you actually used).
 
-function validateSalesAngle(v: unknown): SalesAngle {
+Pricing: if <facts>.priceBands is given, choose the band that fits the scope and copy its low and
+high exactly, in its currency, naming the band in the rationale. If it is null, set low and high to
+0 and currency to "": there is no price list, and a number you made up would be quoted to a client.`;
+
+const BAND_LABEL = { starter: "Starter", standard: "Standard", premium: "Premium" } as const;
+
+/**
+ * Quoted figures come only from the studio's own price list. A model's number
+ * is snapped to the nearest configured band; with no bands there is no number.
+ */
+export function priceFromBands(
+  proposed: { low: number; high: number; rationale: string },
+  bands: PricingBands | null,
+): SalesAngle["suggestedPricing"] {
+  if (!bands) {
+    return {
+      low: 0,
+      high: 0,
+      currency: "",
+      rationale: "No price list is set. Add your bands in Settings → Pricing to quote from them.",
+    };
+  }
+  const keys = Object.keys(BAND_LABEL) as (keyof typeof BAND_LABEL)[];
+  const mid = (proposed.low + proposed.high) / 2;
+  const exact = keys.find((k) => bands[k].low === proposed.low && bands[k].high === proposed.high);
+  const nearest =
+    exact ??
+    keys.reduce((best, k) =>
+      Math.abs((bands[k].low + bands[k].high) / 2 - mid) < Math.abs((bands[best].low + bands[best].high) / 2 - mid)
+        ? k
+        : best,
+    "standard" as keyof typeof BAND_LABEL);
+  const band = bands[nearest];
+  return {
+    low: band.low,
+    high: band.high,
+    currency: bands.currency,
+    rationale: exact
+      ? proposed.rationale || `${BAND_LABEL[nearest]} band.`
+      : `${BAND_LABEL[nearest]} band from your price list.${proposed.rationale ? ` ${proposed.rationale}` : ""}`,
+  };
+}
+
+function validateSalesAngle(v: unknown, bands: PricingBands | null = null): SalesAngle {
   const o = v as Record<string, unknown>;
   const s = (k: string, fallback = "") =>
     typeof o[k] === "string" && (o[k] as string).trim() ? (o[k] as string).trim() : fallback;
@@ -195,12 +238,14 @@ function validateSalesAngle(v: unknown): SalesAngle {
     biggestProblem: s("biggestProblem", "Not stated."),
     suggestedSolution: s("suggestedSolution", "Not stated."),
     estimatedScope: s("estimatedScope", "Not stated."),
-    suggestedPricing: {
-      low: typeof pricing.low === "number" ? pricing.low : 0,
-      high: typeof pricing.high === "number" ? pricing.high : 0,
-      currency: typeof pricing.currency === "string" ? pricing.currency : "INR",
-      rationale: typeof pricing.rationale === "string" ? pricing.rationale : "",
-    },
+    suggestedPricing: priceFromBands(
+      {
+        low: typeof pricing.low === "number" ? pricing.low : 0,
+        high: typeof pricing.high === "number" ? pricing.high : 0,
+        rationale: typeof pricing.rationale === "string" ? pricing.rationale : "",
+      },
+      bands,
+    ),
     recommendedChannel: (["email", "whatsapp", "instagram", "linkedin", "phone"].includes(
       String(o.recommendedChannel),
     )
@@ -244,6 +289,7 @@ export async function analyseOpportunity(workspaceId: string, prospectId: string
 
   const audit = prospect.audits[0] ?? null;
   const topFindings = (audit?.findings ?? []).map((f) => f.title);
+  const bands = (await getSettings(workspaceId)).pricingBands;
 
   const facts = {
     businessName: prospect.business.name,
@@ -272,9 +318,9 @@ export async function analyseOpportunity(workspaceId: string, prospectId: string
     opportunityScore: opportunity.score,
     tier: opportunity.tier,
     labels: opportunity.labels,
-    valueLow: Math.round((prospect.estimatedValue ?? 50_000) * 0.8),
-    valueHigh: Math.round((prospect.estimatedValue ?? 50_000) * 1.4),
-    currency: "INR",
+    // The studio's own price list, or nothing: never a band derived from a
+    // default value, which would be quoted to a client as if it were real.
+    priceBands: bands,
     recommendedChannel: prospect.business.email ? "email" : prospect.business.instagram ? "instagram" : "phone",
     verifiedCompetitors: prospect.competitors.filter((c) => c.verified).map((c) => c.name),
   };
@@ -297,7 +343,7 @@ export async function analyseOpportunity(workspaceId: string, prospectId: string
         },
       ],
     },
-    parse: jsonParser(validateSalesAngle),
+    parse: jsonParser((v) => validateSalesAngle(v, bands)),
   });
 
   await prisma.opportunity.update({

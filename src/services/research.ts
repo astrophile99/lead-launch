@@ -3,6 +3,7 @@ import { prisma } from "@/db/client";
 import { sha256 } from "@/lib/crypto";
 import { AppError } from "@/lib/errors";
 import { fromJson, toJson } from "@/lib/json";
+import { findLegalEntity, type LegalEntityHit } from "@/lib/legal-form";
 import { startJob } from "@/lib/logger";
 import { crawlSite, type CrawlResult } from "./crawler";
 import { logActivity } from "./activity";
@@ -60,6 +61,30 @@ export type ExtractedSite = {
   brokenLinks: { url: string; status: number }[];
   /** Pages that were fetched but not parsed, and why. */
   skipped: { url: string; reason: string }[];
+
+  /*
+   * The fields below were added later. They are optional so research stored
+   * before them still reads; a missing field means "not looked for", never
+   * "not there".
+   */
+
+  /** The registered company the site names as itself (UK trading disclosure). */
+  legalEntity?: LegalEntityHit | null;
+  /** Advertising tags found in the page source: they are paying for traffic. */
+  adTags?: string[];
+  /** Third-party online booking systems linked or embedded. */
+  bookingSystems?: string[];
+  /** High-value private treatments the site offers. */
+  privateTreatments?: string[];
+  /** How often "NHS" appears, and whether the site calls itself private-only. */
+  nhsMentions?: number;
+  privateOnly?: boolean;
+  /** "Website by X": an agency is, or was, involved. */
+  agencyCredit?: string | null;
+  /** The latest year in a copyright line; an old one means nobody is minding the site. */
+  copyrightYear?: number | null;
+  /** Template addresses left on the site ("email@domain.com"). Never used. */
+  placeholderEmails?: string[];
 };
 
 /* ------------------------------------------------------------- extraction */
@@ -96,6 +121,60 @@ const SOCIAL_HOSTS: Record<string, string> = {
   "youtube.com": "youtube",
   "wa.me": "whatsapp",
 };
+
+/** Addresses that are template filler or asset names, not a mailbox. */
+const PLACEHOLDER_EMAIL =
+  /^(email|e-mail|youremail|your\.?email|your\.?name|yourname|name|example|user|username|test|someone|info@example)@|@(example\.(com|org|net)|domain\.com|yourdomain\.|email\.com$|sentry|wixpress\.com|godaddy\.com)|\.(png|jpe?g|gif|webp|svg|css|js)$/i;
+
+export function isPlaceholderEmail(email: string): boolean {
+  return PLACEHOLDER_EMAIL.test(email.trim());
+}
+
+const AD_TAGS: [RegExp, string][] = [
+  [/googleadservices\.com|gtag\([^)]*['"]AW-\d+|['"]AW-\d{6,}/i, "Google Ads"],
+  [/connect\.facebook\.net\/[^"']*fbevents\.js|fbq\(\s*['"]init/i, "Meta Pixel"],
+  [/bat\.bing\.com/i, "Microsoft Ads"],
+  [/snap\.licdn\.com|_linkedin_partner_id/i, "LinkedIn Insight"],
+  [/analytics\.tiktok\.com/i, "TikTok Pixel"],
+];
+
+const BOOKING_SYSTEMS: [RegExp, string][] = [
+  [/dentr\.(co\.uk|net|com)/i, "Dentr"],
+  [/portal\.dental/i, "portal.dental"],
+  [/dental-?hub/i, "Dental Hub"],
+  [/dentally\.(co|com)/i, "Dentally"],
+  [/softwareofexcellence|sfd-?online|exact-?online/i, "Software of Excellence"],
+  [/pearldental|pearl-?online/i, "Pearl"],
+  [/onlinedentalbooking|dentalbookings?\./i, "Online dental booking"],
+  [/calendly\.com/i, "Calendly"],
+  [/setmore\.com/i, "Setmore"],
+  [/acuityscheduling\.com/i, "Acuity"],
+  [/fresha\.com/i, "Fresha"],
+  [/phorest\.com/i, "Phorest"],
+  [/pabau\.com/i, "Pabau"],
+  [/booksy\.com/i, "Booksy"],
+  [/doctolib\./i, "Doctolib"],
+  [/practo\.com/i, "Practo"],
+  [/zocdoc\.com/i, "Zocdoc"],
+  [/nexhealth\.com/i, "NexHealth"],
+];
+
+const PRIVATE_TREATMENTS: [RegExp, string][] = [
+  [/\bdental implants?\b|\bimplants?\b(?= (?:treatment|dentist|surgery|clinic|from|cost))|\ball[- ]on[- ]4\b/i, "Implants"],
+  [/\binvisalign\b/i, "Invisalign"],
+  [/\bclear aligners?\b|\bclearcorrect\b|\bspark aligners?\b/i, "Clear aligners"],
+  [/\bveneers?\b/i, "Veneers"],
+  [/\bcomposite bonding\b|\bedge bonding\b/i, "Composite bonding"],
+  [/\b(teeth|tooth) whitening\b|\benlighten\b|\bboutique whitening\b/i, "Whitening"],
+  [/\bsmile makeover\b|\bcosmetic dentistry\b/i, "Cosmetic dentistry"],
+  [/\borthodontic|\bbraces\b/i, "Orthodontics"],
+  [/\bsedation\b/i, "Sedation"],
+  [/\bbotox\b|\bdermal fillers?\b|\bfacial aesthetics\b|\banti-wrinkle\b/i, "Facial aesthetics"],
+  [/\bdentures?\b/i, "Dentures"],
+];
+
+const AGENCY_CREDIT =
+  /\b(?:website|site|web\s*design|designed|developed|built|created|powered|marketing)\s*(?:by|:)\s*([A-Z][\w&.'’ -]{1,48})/;
 
 const SERVICE_HINTS = /\b(service|treatment|package|plan|offer|menu|course|class)\b/i;
 const BOOKING_HINTS = /\b(book|appointment|reserve|schedule|enquire|enquiry|consultation)\b/i;
@@ -203,6 +282,34 @@ export function extractSite(crawl: CrawlResult): ExtractedSite {
     if (value) addresses.add(value);
   }
 
+  // Footers carry the trading disclosure and the agency credit. Read with
+  // line structure kept, so the two do not run together into one sentence.
+  const footerText = parsed
+    .map((p) => {
+      const footer = p.html!.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/i)?.[1];
+      return (footer ?? p.html!.slice(-12_000))
+        .replace(SCRIPT_STYLE, " ")
+        .replace(/<\/(p|div|li|span|br|section)>|<br\s*\/?>/gi, "  ")
+        .replace(TAG, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&copy;|&#169;/g, "©");
+    })
+    .join("  ");
+  const legalEntity = findLegalEntity(`${footerText}  ${visible}`.slice(0, 200_000), titleOf(home?.html));
+
+  const adTags = AD_TAGS.filter(([re]) => re.test(all)).map(([, label]) => label);
+  const bookingSystems = BOOKING_SYSTEMS.filter(([re]) => re.test(all)).map(([, label]) => label);
+  const privateTreatments = PRIVATE_TREATMENTS.filter(([re]) => re.test(visible)).map(([, label]) => label);
+  const nhsMentions = (visible.match(/\bNHS\b/g) ?? []).length;
+  const privateOnly = /\b(private(ly)?[- ]only|private (dental )?practice|we are a private|fully private)\b/i.test(visible);
+  const agencyCredit = footerText.match(AGENCY_CREDIT)?.[1]?.trim().replace(/\s{2,}.*$/, "") ?? null;
+  const years = [...footerText.matchAll(/(?:©|copyright|\(c\))\s*(?:\d{4}\s*[-–]\s*)?(20\d{2})/gi)].map((m) => Number(m[1]));
+  const copyrightYear = years.length ? Math.max(...years) : null;
+
+  const placeholderEmails = [...emails].filter(isPlaceholderEmail);
+  for (const e of placeholderEmails) emails.delete(e);
+
   const titleMatch = home?.html?.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const descMatch = home?.html?.match(
     /<meta\b[^>]*name\s*=\s*["']description["'][^>]*>/i,
@@ -232,7 +339,50 @@ export function extractSite(crawl: CrawlResult): ExtractedSite {
     skipped: crawl.pages
       .filter((p) => p.skippedReason)
       .map((p) => ({ url: p.url, reason: p.skippedReason! })),
+    legalEntity,
+    adTags,
+    bookingSystems,
+    privateTreatments,
+    nhsMentions,
+    privateOnly,
+    agencyCredit,
+    copyrightYear,
+    placeholderEmails,
   };
+}
+
+function titleOf(html: string | null | undefined): string | null {
+  const m = html?.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return m ? text(m[1]).slice(0, 120) : null;
+}
+
+/** Role addresses a practice's front desk actually reads, best first. */
+const ROLE_PREFERENCE = ["reception", "info", "enquiries", "enquiry", "hello", "contact", "admin", "office", "practice", "manager", "appointments"];
+
+/**
+ * The address to write to: on the practice's own domain where there is one,
+ * a front-desk role address over a named person, never a placeholder.
+ */
+export function pickBestEmail(emails: string[], website: string | null | undefined): string | null {
+  const host = (() => {
+    try {
+      return website ? new URL(website).hostname.replace(/^www\./, "") : null;
+    } catch {
+      return null;
+    }
+  })();
+  const usable = emails.map((e) => e.trim().toLowerCase()).filter((e) => e.includes("@") && !isPlaceholderEmail(e));
+  if (usable.length === 0) return null;
+  const score = (e: string) => {
+    const [local, domain] = e.split("@");
+    let n = 0;
+    if (host && (domain === host || host.endsWith(`.${domain}`) || domain.endsWith(`.${host}`))) n += 10;
+    const role = ROLE_PREFERENCE.findIndex((r) => local === r || local.startsWith(r));
+    if (role >= 0) n += 5 - role * 0.1;
+    if (/no-?reply|donotreply|privacy|gdpr|dpo|careers|jobs|recruit|accounts|invoice|billing|complaints/.test(local)) n -= 8;
+    return n;
+  };
+  return [...usable].sort((a, b) => score(b) - score(a))[0];
 }
 
 /* ------------------------------------------------------------------ cache */
@@ -382,13 +532,31 @@ export async function researchWebsite(
 
   // Fill gaps on the business record from what was observed, but never
   // overwrite something a discovery provider already asserted.
-  const patch: Record<string, string> = {};
-  if (!business.email && extracted.emails[0]) patch.email = extracted.emails[0];
+  const patch: Record<string, string | Date | null> = {};
+  const best = pickBestEmail(extracted.emails, business.website);
+  if (best && (!business.email || isPlaceholderEmail(business.email))) patch.email = best;
+  // A placeholder that came from a listing is worse than no address: it
+  // would be written to, and bounce.
+  if (!best && business.email && isPlaceholderEmail(business.email)) patch.email = null;
   if (!business.phone && extracted.phones[0]) patch.phone = extracted.phones[0];
   for (const s of extracted.socials) {
     if (s.platform === "instagram" && !business.instagram) patch.instagram = s.url;
     if (s.platform === "facebook" && !business.facebook) patch.facebook = s.url;
     if (s.platform === "linkedin" && !business.linkedin) patch.linkedin = s.url;
+  }
+  // The site's own trading disclosure sets the legal form, unless a person
+  // or Companies House has already said otherwise: those outrank a footer.
+  if (
+    extracted.legalEntity &&
+    business.legalFormSource !== "manual" &&
+    business.legalFormSource !== "companies-house"
+  ) {
+    patch.legalForm = extracted.legalEntity.form;
+    patch.legalFormSource = "site";
+    patch.legalFormEvidence = extracted.legalEntity.evidence;
+    patch.legalEntityName = extracted.legalEntity.name;
+    patch.companyNumber = extracted.legalEntity.companyNumber ?? business.companyNumber;
+    patch.legalFormCheckedAt = new Date();
   }
   if (Object.keys(patch).length > 0) {
     await prisma.business.update({ where: { id: businessId }, data: patch });

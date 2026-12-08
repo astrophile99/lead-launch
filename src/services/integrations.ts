@@ -3,8 +3,10 @@ import { prisma } from "@/db/client";
 import { aiProviderHealth } from "@/providers/ai/router";
 import { auditProviderHealth } from "@/providers/audit";
 import { businessDataHealth } from "@/providers/business-data";
+import { companyRegistryHealth } from "@/providers/company-registry";
 import { deploymentProviderHealth } from "@/providers/deployment";
 import { messagingHealth } from "@/providers/messaging";
+import { imapHealth } from "@/providers/messaging/imap-inbox";
 
 /**
  * One place that answers "what is actually connected?".
@@ -80,19 +82,48 @@ export async function getIntegrationGroups(workspaceId: string): Promise<Integra
     description: "Finds businesses and, where the provider allows it, competitors.",
     icon: "search",
     ready: capabilities.hasBusinessDataKey,
-    items: businessDataHealth().map((p) => ({
-      id: p.id,
-      label: p.label,
-      status: statusOf(p.configured, p.isMock),
-      detail: p.isMock ? "Deterministic demo businesses." : p.configured ? "Key present." : "No key configured.",
-      setupHint: p.setupHint,
-      testable: !p.isMock,
-      envVars: p.id === "google-places" ? ["GOOGLE_PLACES_API_KEY"] : [],
-      docsUrl:
-        p.id === "google-places"
-          ? "https://developers.google.com/maps/documentation/places/web-service/overview"
-          : undefined,
-    })),
+    items: [
+      ...businessDataHealth().map((p) => ({
+        id: p.id,
+        label: p.label,
+        status: statusOf(p.configured, p.isMock),
+        detail: p.isMock
+          ? "Deterministic demo businesses."
+          : p.id === "scavio"
+            ? p.configured
+              ? "Key present. Not tested from here, because every query spends credits."
+              : "No key configured."
+            : p.configured
+              ? "Key present."
+              : "No key configured.",
+        setupHint: p.setupHint,
+        // A Scavio test would spend credits to prove a key; the first real
+        // search proves it for free.
+        testable: !p.isMock && p.id !== "scavio" && p.id !== "openstreetmap",
+        envVars:
+          p.id === "google-places"
+            ? ["GOOGLE_PLACES_API_KEY"]
+            : p.id === "scavio"
+              ? ["SCAVIO_API_KEY"]
+              : [],
+        docsUrl:
+          p.id === "google-places"
+            ? "https://developers.google.com/maps/documentation/places/web-service/overview"
+            : undefined,
+      })),
+      // The register that settles a UK practice's legal form, which decides
+      // whether it may be emailed at all.
+      ...companyRegistryHealth().map((r) => ({
+        id: r.id,
+        label: r.label,
+        status: statusOf(r.configured, r.isMock),
+        detail: r.detail,
+        setupHint: r.setupHint,
+        docsUrl: r.docsUrl,
+        testable: r.configured && !r.isMock,
+        envVars: ["COMPANIES_HOUSE_API_KEY"],
+      })),
+    ],
   };
 
   const audit: IntegrationGroup = {
@@ -123,7 +154,7 @@ export async function getIntegrationGroups(workspaceId: string): Promise<Integra
       "Channels without a sanctioned API for cold contact stay manual by design — the app writes, you send.",
     icon: "send",
     ready: messaging.some((m) => m.configured),
-    items: messaging.map((m) => ({
+    items: messaging.map((m): IntegrationItem => ({
       id: m.id,
       label: m.label,
       status:
@@ -139,9 +170,13 @@ export async function getIntegrationGroups(workspaceId: string): Promise<Integra
       docsUrl: m.docsUrl,
       testable: !m.manualOnly,
       envVars:
-        m.channel === "email"
-          ? ["RESEND_API_KEY", "OUTREACH_FROM_EMAIL"]
-          : m.channel === "whatsapp"
+        m.id === "smtp"
+          ? ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "OUTREACH_FROM_EMAIL", "OUTREACH_FROM_NAME"]
+          : m.id === "gmail"
+            ? ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_REDIRECT_URI", "TOKEN_ENCRYPTION_KEY"]
+            : m.channel === "email"
+              ? []
+              : m.channel === "whatsapp"
             ? ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_WEBHOOK_VERIFY_TOKEN", "META_APP_SECRET"]
             : m.channel === "instagram"
               ? ["INSTAGRAM_ACCESS_TOKEN", "INSTAGRAM_WEBHOOK_VERIFY_TOKEN"]
@@ -152,7 +187,19 @@ export async function getIntegrationGroups(workspaceId: string): Promise<Integra
           : m.channel === "instagram"
             ? (ig?.lastCheckedAt?.toISOString() ?? null)
             : null,
-    })),
+    })).concat(
+      [imapHealth()].map((h) => ({
+        id: h.id,
+        label: h.label,
+        status: (h.configured ? "connected" : "not-configured") as IntegrationStatus,
+        detail: h.detail,
+        setupHint: h.setupHint,
+        docsUrl: h.docsUrl,
+        testable: h.configured,
+        envVars: ["IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASS"],
+        lastCheckedAt: null,
+      })),
+    ),
   };
 
   const deployment: IntegrationGroup = {
@@ -254,13 +301,15 @@ export type SetupStep = {
 
 /** The first-run checklist. Every item is checked against real state. */
 export async function getSetupSteps(workspaceId: string): Promise<SetupStep[]> {
-  const [prospects, voice, wa, ig, campaigns] = await Promise.all([
+  const [prospects, voice, wa, ig, campaigns, gmailAccount] = await Promise.all([
     prisma.prospect.count({ where: { workspaceId } }),
     prisma.outreachVoice.count({ where: { workspaceId } }),
     prisma.whatsAppAccount.findUnique({ where: { workspaceId } }),
     prisma.instagramAccount.findUnique({ where: { workspaceId } }),
     prisma.campaign.count({ where: { workspaceId } }),
+    prisma.gmailAccount.findUnique({ where: { workspaceId }, select: { id: true } }),
   ]);
+  const canSendEmail = capabilities.hasEmail || Boolean(gmailAccount);
 
   return [
     {
@@ -294,10 +343,10 @@ export async function getSetupSteps(workspaceId: string): Promise<SetupStep[]> {
     },
     {
       id: "discovery",
-      label: "Connect Google Places",
+      label: "Connect business discovery",
       detail: capabilities.hasBusinessDataKey
-        ? "Real business discovery is available."
-        : "Required to discover real businesses instead of demo data.",
+        ? "A paid discovery source is connected, used after the free OpenStreetMap layer."
+        : "OpenStreetMap is free and always tried first. Add SCAVIO_API_KEY (about $0.01 per 20 results) or Google Places for fuller coverage.",
       done: capabilities.hasBusinessDataKey,
       href: "/settings?tab=integrations",
       optional: false,
@@ -315,11 +364,11 @@ export async function getSetupSteps(workspaceId: string): Promise<SetupStep[]> {
     },
     {
       id: "email",
-      label: "Connect email sending",
-      detail: capabilities.hasEmail
-        ? "Approved emails can be sent from the app."
-        : "Until this is set, approved emails must be copied and sent by hand.",
-      done: capabilities.hasEmail,
+      label: "Connect your mailbox",
+      detail: canSendEmail
+        ? "Approved emails can be sent from the app, paced to your daily cap."
+        : "Set SMTP_HOST, SMTP_USER and SMTP_PASS for your own mailbox (Zoho: smtppro.zoho.in). Until then, approved emails are copied and sent by hand.",
+      done: canSendEmail,
       href: "/settings?tab=integrations",
       optional: true,
     },

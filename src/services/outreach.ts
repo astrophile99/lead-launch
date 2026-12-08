@@ -1,15 +1,28 @@
+import { jurisdictionFor } from "@/config/jurisdictions";
 import { prisma } from "@/db/client";
+import {
+  assembleEmail,
+  coreOf,
+  FOLLOW_UP_CLOSING,
+  frameLines,
+  greetingNameFrom,
+  type EmailFrame,
+} from "@/lib/email-frame";
 import { AppError } from "@/lib/errors";
 import { fromJson, toJson } from "@/lib/json";
+import { buildPlaybook, strengthFor, type PlaybookItem } from "@/lib/outreach-playbook";
 import type { AuditSignals, OutreachChannel, OutreachDraft, OutreachVariant, SalesAngle } from "@/types";
 import { factsBlock, jsonParser, runAIJob } from "./ai-jobs";
 import { logActivity, notify } from "./activity";
-import { getSettings } from "./settings";
+import { assertEmailAllowed } from "./compliance";
+import { getSettings, type WorkspaceSettings } from "./settings";
 import { latestOpportunity, refreshSuggestedTask } from "./opportunity";
 import { resolveTransport } from "@/providers/messaging";
 import { identifierFor } from "./optouts";
 import { approveForSend, sendApproved } from "./outreach-queue";
-import { getActiveVoice, voiceInstructions } from "./voice";
+import type { ExtractedSite } from "./research";
+import { measureUniqueness, type Uniqueness } from "./uniqueness";
+import { getActiveVoice, voiceInstructions, type Voice } from "./voice";
 
 /**
  * Outreach generation and dispatch.
@@ -19,6 +32,12 @@ import { getActiveVoice, voiceInstructions } from "./voice";
  *  2. Every message is grounded in observations that exist in the database.
  *     The observation list is assembled here from stored audit findings and is
  *     passed to the model as the only permitted source of specifics.
+ *
+ * Email has a third: every email is written for one business. The model writes
+ * the part that names this practice's problem; the greeting, call to action,
+ * sign-off and opt-out line are the sender's own words, added word for word.
+ * A draft that comes out mostly the same as another business's email is
+ * rewritten once, told what to avoid, and the result is measured and stored.
  */
 
 const CHANNEL_LIMITS: Record<OutreachChannel, { maxChars: number; note: string }> = {
@@ -43,9 +62,39 @@ Absolute rules:
 Return a single JSON object: { "subject": string|null, "body": string, "observations": string[] }
 where observations lists exactly which supplied facts you used.`;
 
+const EMAIL_SYSTEM = `You write the middle of a cold email from a one-person web studio to a local business, usually a dental practice. The greeting, the call to action, the sign-off and the opt-out line are added after your text: do not write any of them.
+
+Write three short paragraphs:
+1. The problem. Choose ONE item from <facts>.problems: the first, unless another is clearly a better fit, and never the one named in <facts>.avoidProblem. Say it as something you noticed on their site, in plain words the owner could check in a minute. If <facts>.strength is given you may open with it in half a sentence and turn to the problem, as in "You have 4.9 stars from 230 reviews, but there is no way to book online."
+2. What it costs them, in patients or bookings, built from that item's "cost". No numbers, percentages or results that are not in the facts.
+3. The offer. If <facts>.sender.intro is given, start with it word for word; otherwise introduce the sender in one plain sentence from <facts>.sender. Then offer <facts>.offer, shaped around that item's "fix".
+
+Rules:
+- Write for this business alone. The first paragraph must be impossible to send to anyone else unchanged.
+- Every specific claim comes from <facts>. Never invent traffic, revenue, rankings, competitor names or results.
+- At most <facts>.maxWords words across the three paragraphs. Short sentences, <facts>.spelling spelling. No exclamation marks, no emoji, no em dashes.
+- No flattery and none of: "I hope this finds you well", "reach out", "circle back", "unlock", "leverage", "game-changer", "in today's digital landscape", "quick question".
+- Use none of the phrases in <facts>.avoidPhrases.
+- Subject: 3 to 7 words, about this business and this problem, plain and low-key. No question marks, no clickbait, no emoji. The register of "Booking from your Google Ads", "One Dental's website", "A few treatment links on your site".
+
+Return one JSON object: { "subject": string, "body": string, "problem": string, "observations": string[] }
+"body" is the three paragraphs separated by blank lines. "problem" is the id of the item you used. "observations" lists the facts you used.`;
+
+const FOLLOW_UP_SYSTEM = `You write one short paragraph for a follow-up to a cold email that got no reply. It goes in the same thread. The greeting, the closing line, the sign-off and any opt-out line are added after your text: do not write any of them.
+
+In two sentences at most, under 45 words: say you are following up in case the first email got buried, in your own words, then restate the offer in one sentence naming the specific fix the first email proposed (<facts>.previous.body shows what it said; <facts>.fix is the fix).
+
+Rules:
+- Do not repeat the first email's sentences and add no new claims. Every specific comes from <facts>.
+- <facts>.spelling spelling. No exclamation marks, no emoji, no em dashes.
+- No guilt or pressure: none of "I haven't heard back", "just checking in", "bumping this", "circling back", "per my last email".
+- Use none of the phrases in <facts>.avoidPhrases.
+
+Return one JSON object: { "body": string, "observations": string[] }`;
+
 /** The system prompt, with the workspace's voice folded in. */
-function systemFor(voice: string): string {
-  return `${SYSTEM}
+function systemFor(voice: string, base = SYSTEM): string {
+  return `${base}
 
 --- How this sender writes ---
 ${voice}`;
@@ -93,6 +142,336 @@ export async function observationsFor(prospectId: string): Promise<string[]> {
   return [...new Set(out)].slice(0, 6);
 }
 
+/* ------------------------------------------------------------------ email */
+
+type BusinessForEmail = {
+  id: string;
+  name: string;
+  country: string;
+  legalForm: string;
+  city: string | null;
+  website: string | null;
+  rating: number | null;
+  reviewCount: number | null;
+  contactName: string | null;
+};
+
+const FOLLOW_UP_VARIANTS = new Set<OutreachVariant>(["followup1", "followup2", "final"]);
+export const isFollowUpVariant = (v: OutreachVariant) => FOLLOW_UP_VARIANTS.has(v);
+
+export const sequenceStepFor = (variant: OutreachVariant) =>
+  variant.startsWith("followup") ? 1 : variant === "final" ? 2 : 0;
+
+/** The sender's fixed lines for one email to one business. */
+export function emailFrameFor(
+  settings: WorkspaceSettings,
+  business: Pick<BusinessForEmail, "country" | "contactName">,
+  opts: { followUp: boolean },
+): EmailFrame {
+  const needsPostal = jurisdictionFor(business.country)?.needsPostalAddress ?? false;
+  const postal = needsPostal ? settings.senderPostalAddress.trim() || null : null;
+  return {
+    greetingName: greetingNameFrom(business.contactName),
+    cta: opts.followUp ? FOLLOW_UP_CLOSING : settings.outreachCta.trim() || null,
+    senderName: settings.senderName.trim(),
+    companyLine: opts.followUp
+      ? ""
+      : [settings.senderCompany.trim(), settings.senderWebsite.trim().replace(/^https?:\/\//, "").replace(/\/$/, "")]
+          .filter(Boolean)
+          .join(" · "),
+    // A follow-up's closing line is itself the way out; where the law wants
+    // the notice on every message, it is repeated.
+    optOutLine: !opts.followUp || needsPostal ? settings.optOutLine.trim() || null : null,
+    postalAddress: postal,
+  };
+}
+
+/** What we know about the site, turned into problems worth naming. */
+async function playbookFor(prospectId: string, business: BusinessForEmail, observations: string[], angle: SalesAngle | null) {
+  const [audit, crawl] = await Promise.all([
+    prisma.websiteAudit.findFirst({
+      where: { prospectId, status: "complete" },
+      orderBy: { startedAt: "desc" },
+      include: { findings: { where: { severity: { in: ["critical", "high"] } }, take: 8 } },
+    }),
+    prisma.researchRecord.findUnique({
+      where: { businessId_source: { businessId: business.id, source: "crawl" } },
+      select: { dataJson: true },
+    }),
+  ]);
+  const signals = audit ? fromJson<AuditSignals | null>(audit.signalsJson, null) : null;
+  const site = crawl ? fromJson<ExtractedSite | null>(crawl.dataJson, null) : null;
+
+  let items: PlaybookItem[] = buildPlaybook({
+    businessName: business.name,
+    website: business.website,
+    rating: business.rating,
+    reviewCount: business.reviewCount,
+    signals,
+    site: site
+      ? {
+          adTags: site.adTags,
+          bookingSystems: site.bookingSystems,
+          privateTreatments: site.privateTreatments,
+          copyrightYear: site.copyrightYear,
+          brokenLinks: site.brokenLinks,
+          hasBooking: site.hasBooking,
+        }
+      : null,
+    findings: (audit?.findings ?? []).map((f) => ({
+      title: f.title,
+      whatIsWrong: f.whatIsWrong,
+      whyItMatters: f.whyItMatters,
+      severity: f.severity,
+    })),
+    currentYear: new Date().getFullYear(),
+  });
+
+  // Nothing the playbook recognises: fall back to the raw observations, each
+  // still a fact we recorded.
+  if (items.length === 0) {
+    items = observations.slice(0, 4).map((o, i) => ({
+      id: `observation-${i + 1}`,
+      problem: o,
+      cost: angle?.biggestProblem ?? "Each of these sits between someone finding the practice and booking.",
+      fix: angle?.suggestedSolution ?? "a homepage that fixes this",
+      weight: 10 - i,
+    }));
+  }
+
+  const strength = strengthFor({ rating: business.rating, reviewCount: business.reviewCount, adTags: site?.adTags });
+  return { items, strength };
+}
+
+type EmailCore = { subject: string | null; core: string; problem: string | null; observations: string[] };
+
+const WORDS: Record<string, number> = { short: 75, normal: 110, detailed: 150 };
+
+async function writeEmailCore(input: {
+  workspaceId: string;
+  prospectId: string;
+  business: BusinessForEmail;
+  variant: OutreachVariant;
+  followUp: boolean;
+  settings: WorkspaceSettings;
+  voice: Voice;
+  frame: EmailFrame;
+  facts: Record<string, unknown>;
+  avoidPhrases: string[];
+  avoidProblem: string | null;
+}) {
+  const facts = {
+    ...input.facts,
+    avoidPhrases: input.avoidPhrases,
+    avoidProblem: input.avoidProblem,
+  };
+  return runAIJob<EmailCore>({
+    workspaceId: input.workspaceId,
+    type: "outreach.draft",
+    capability: "copywriting",
+    entityType: "prospect",
+    entityId: input.prospectId,
+    inputSummary: {
+      businessName: input.business.name,
+      channel: "email",
+      variant: input.variant,
+      rewrite: input.avoidPhrases.length > 0 || Boolean(input.avoidProblem),
+    },
+    request: {
+      system: systemFor(voiceInstructions(input.voice), input.followUp ? FOLLOW_UP_SYSTEM : EMAIL_SYSTEM),
+      json: true,
+      temperature: 0.7,
+      maxTokens: 900,
+      messages: [
+        {
+          role: "user",
+          content: `${input.followUp ? "Write the follow-up paragraph." : `Write the ${input.variant} email for ${input.business.name}.`}\n\n${factsBlock(facts)}`,
+        },
+      ],
+    },
+    parse: jsonParser((v) => {
+      const o = v as Record<string, unknown>;
+      const raw = typeof o.body === "string" ? o.body : "";
+      const core = coreOf(raw, frameLines(input.frame));
+      if (!core) {
+        throw new AppError({
+          kind: "provider-error",
+          message: "The model returned an empty message body.",
+          remedy: "Retry, or pick a different model for the copywriting capability.",
+          retryable: true,
+        });
+      }
+      const subject =
+        typeof o.subject === "string" && o.subject.trim()
+          ? o.subject.trim().replace(/^subject:\s*/i, "").replace(/[.!]+$/, "")
+          : null;
+      return {
+        subject,
+        core,
+        problem: typeof o.problem === "string" ? o.problem : null,
+        observations: Array.isArray(o.observations)
+          ? (o.observations as unknown[]).filter((x): x is string => typeof x === "string")
+          : [],
+      };
+    }),
+  });
+}
+
+/**
+ * Writes one email, measures it against every other business's email, and
+ * rewrites it once if it reads like a copy.
+ */
+async function draftEmail(input: {
+  workspaceId: string;
+  prospectId: string;
+  business: BusinessForEmail;
+  variant: OutreachVariant;
+  observations: string[];
+  angle: SalesAngle | null;
+  settings: WorkspaceSettings;
+  voice: Voice;
+}) {
+  const { workspaceId, prospectId, business, variant, settings } = input;
+  const followUp = isFollowUpVariant(variant);
+  const sequenceStep = sequenceStepFor(variant);
+  const frame = emailFrameFor(settings, business, { followUp });
+  const { items, strength } = await playbookFor(prospectId, business, input.observations, input.angle);
+
+  let previous: { subject: string | null; body: string } | null = null;
+  if (followUp) {
+    const first = await prisma.outreachMessage.findFirst({
+      where: { prospectId, channel: "email", sequenceStep: 0, status: { in: ["sent", "replied", "approved", "sending"] } },
+      orderBy: { createdAt: "desc" },
+      select: { subject: true, body: true },
+    });
+    if (!first) {
+      throw new AppError({
+        kind: "conflict",
+        message: "There is no first email to follow up on.",
+        remedy: "Send the first email before drafting a follow-up.",
+      });
+    }
+    previous = {
+      subject: first.subject,
+      body: coreOf(first.body, frameLines(emailFrameFor(settings, business, { followUp: false }))),
+    };
+  }
+
+  const j = jurisdictionFor(business.country);
+  const facts: Record<string, unknown> = {
+    format: followUp ? "email-follow-up" : "email-core",
+    businessName: business.name,
+    city: business.city,
+    website: business.website,
+    rating: business.rating,
+    reviewCount: business.reviewCount,
+    strength,
+    problems: items.slice(0, 4).map(({ id, problem, cost, fix }) => ({ id, problem, cost, fix })),
+    fix: items[0]?.fix ?? null,
+    observations: input.observations,
+    sender: {
+      name: settings.senderName || null,
+      company: settings.senderCompany || null,
+      website: settings.senderWebsite || null,
+      intro: settings.senderIntro || null,
+      role: settings.senderRole || null,
+    },
+    offer: settings.outreachOffer,
+    variant,
+    maxWords: WORDS[variant] ?? WORDS.normal,
+    spelling: j?.code === "US" ? "American" : "British",
+    previous,
+  };
+
+  const write = (avoidPhrases: string[], avoidProblem: string | null) =>
+    writeEmailCore({
+      workspaceId,
+      prospectId,
+      business,
+      variant,
+      followUp,
+      settings,
+      voice: input.voice,
+      frame,
+      facts,
+      avoidPhrases,
+      avoidProblem,
+    });
+
+  const measure = (body: string) =>
+    measureUniqueness(workspaceId, { prospectId, body, sequenceStep, against: "all" });
+
+  let outcome = await write([], null);
+  let body = assembleEmail(outcome.value.core, frame);
+  let uniqueness: Uniqueness = await measure(body);
+
+  if (uniqueness.score > uniqueness.limit && uniqueness.similarTo) {
+    const retry = await write(uniqueness.shared, outcome.value.problem);
+    const retryBody = assembleEmail(retry.value.core, frame);
+    const retryUniqueness = await measure(retryBody);
+    if (retryUniqueness.score < uniqueness.score) {
+      outcome = {
+        ...retry,
+        // Unpriced stays unpriced: a sum with an unknown in it is not a cost.
+        costUsd: retry.costUsd != null && outcome.costUsd != null ? retry.costUsd + outcome.costUsd : null,
+      };
+      body = retryBody;
+      uniqueness = retryUniqueness;
+    }
+  }
+
+  const subject = followUp
+    ? `Re: ${(previous?.subject ?? business.name).replace(/^(re:\s*)+/i, "")}`
+    : outcome.value.subject ?? `${business.name}'s website`;
+
+  return {
+    outcome,
+    subject,
+    body,
+    observations: outcome.value.observations.length ? outcome.value.observations : input.observations,
+    uniqueness,
+  };
+}
+
+/**
+ * A new email for a prospect, written and measured but not saved: what
+ * "Regenerate" uses, so a rewrite passes through the same law, grounding and
+ * sameness checks as a first draft.
+ */
+export async function rewriteEmail(workspaceId: string, prospectId: string, variant: OutreachVariant) {
+  const prospect = await prisma.prospect.findFirst({
+    where: { id: prospectId, workspaceId },
+    include: { business: true },
+  });
+  if (!prospect) {
+    throw new AppError({ kind: "not-found", message: "Prospect not found.", remedy: "Refresh the prospect list." });
+  }
+  await assertEmailAllowed(workspaceId, prospectId, prospect.business);
+  const [settings, voice, opportunity, observations] = await Promise.all([
+    getSettings(workspaceId),
+    getActiveVoice(workspaceId),
+    latestOpportunity(prospectId),
+    observationsFor(prospectId),
+  ]);
+  if (observations.length === 0) {
+    throw new AppError({
+      kind: "conflict",
+      message: "There are no recorded observations to write from.",
+      remedy: "Run the website audit first. Messages are only generated from findings that actually exist.",
+    });
+  }
+  return draftEmail({
+    workspaceId,
+    prospectId,
+    business: prospect.business,
+    variant,
+    observations,
+    angle: (opportunity?.salesAngle as SalesAngle | null) ?? null,
+    settings,
+    voice,
+  });
+}
+
 export async function draftOutreach(
   workspaceId: string,
   prospectId: string,
@@ -111,6 +490,10 @@ export async function draftOutreach(
     });
   }
 
+  // The law of the recipient's country first: there is no point paying for
+  // words that may not be sent.
+  if (channel === "email") await assertEmailAllowed(workspaceId, prospectId, prospect.business);
+
   const settings = await getSettings(workspaceId);
   const voice = await getActiveVoice(workspaceId);
   const opportunity = await latestOpportunity(prospectId);
@@ -126,85 +509,134 @@ export async function draftOutreach(
     });
   }
 
-  const limits = CHANNEL_LIMITS[channel];
-  const facts = {
-    businessName: prospect.business.name,
-    category: prospect.business.category,
-    city: prospect.business.city,
-    area: prospect.business.area,
-    website: prospect.business.website,
-    rating: prospect.business.rating,
-    reviewCount: prospect.business.reviewCount,
-    channel,
-    variant,
-    observations,
-    impactSummary: angle?.biggestProblem ?? null,
-    solutionSummary: angle?.suggestedSolution ?? null,
-    senderName: settings.senderName || "",
-    senderRole: settings.senderRole,
-    maxChars: limits.maxChars,
-    channelNote: limits.note,
-    voiceTone: voice.tone,
-    voiceLength: voice.length,
-    voicePersonality: voice.personality,
-    voiceInstructions: voice.customInstructions,
+  let draft: {
+    subject: string | null;
+    body: string;
+    observations: string[];
+    uniqueness: Uniqueness | null;
+    provider: string;
+    model: string;
+    jobId: string;
+    costUsd: number | null;
+    isMock: boolean;
   };
 
-  const outcome = await runAIJob<OutreachDraft>({
-    workspaceId,
-    type: "outreach.draft",
-    capability: "copywriting",
-    entityType: "prospect",
-    entityId: prospectId,
-    inputSummary: { businessName: prospect.business.name, channel, variant },
-    request: {
-      system: systemFor(voiceInstructions(voice)),
-      json: true,
-      temperature: 0.6,
-      maxTokens: 1200,
-      messages: [
-        {
-          role: "user",
-          content: `Write the ${variant} ${channel} message. Stay under ${limits.maxChars} characters. ${limits.note}\n\n${factsBlock(facts)}`,
-        },
-      ],
-    },
-    parse: jsonParser((v) => {
-      const o = v as Record<string, unknown>;
-      const body = typeof o.body === "string" ? o.body.trim() : "";
-      if (!body) {
-        throw new AppError({
-          kind: "provider-error",
-          message: "The model returned an empty message body.",
-          remedy: "Retry, or pick a different model for the copywriting capability.",
-          retryable: true,
-        });
-      }
-      return {
-        channel,
-        variant,
-        subject: typeof o.subject === "string" && o.subject.trim() ? o.subject.trim() : null,
-        body,
-        observations: Array.isArray(o.observations)
-          ? (o.observations as unknown[]).filter((x): x is string => typeof x === "string")
-          : observations,
-      } satisfies OutreachDraft;
-    }),
-  });
+  if (channel === "email") {
+    const e = await draftEmail({
+      workspaceId,
+      prospectId,
+      business: prospect.business,
+      variant,
+      observations,
+      angle,
+      settings,
+      voice,
+    });
+    draft = {
+      subject: e.subject,
+      body: e.body,
+      observations: e.observations,
+      uniqueness: e.uniqueness,
+      provider: e.outcome.provider,
+      model: e.outcome.model,
+      jobId: e.outcome.jobId,
+      costUsd: e.outcome.costUsd ?? null,
+      isMock: e.outcome.isMock,
+    };
+  } else {
+    const limits = CHANNEL_LIMITS[channel];
+    const facts = {
+      businessName: prospect.business.name,
+      category: prospect.business.category,
+      city: prospect.business.city,
+      area: prospect.business.area,
+      website: prospect.business.website,
+      rating: prospect.business.rating,
+      reviewCount: prospect.business.reviewCount,
+      contactName: greetingNameFrom(prospect.business.contactName),
+      channel,
+      variant,
+      observations,
+      impactSummary: angle?.biggestProblem ?? null,
+      solutionSummary: angle?.suggestedSolution ?? null,
+      senderName: settings.senderName || "",
+      senderRole: settings.senderRole,
+      maxChars: limits.maxChars,
+      channelNote: limits.note,
+      voiceTone: voice.tone,
+      voiceLength: voice.length,
+      voicePersonality: voice.personality,
+      voiceInstructions: voice.customInstructions,
+    };
+
+    const outcome = await runAIJob<OutreachDraft>({
+      workspaceId,
+      type: "outreach.draft",
+      capability: "copywriting",
+      entityType: "prospect",
+      entityId: prospectId,
+      inputSummary: { businessName: prospect.business.name, channel, variant },
+      request: {
+        system: systemFor(voiceInstructions(voice)),
+        json: true,
+        temperature: 0.6,
+        maxTokens: 1200,
+        messages: [
+          {
+            role: "user",
+            content: `Write the ${variant} ${channel} message. Stay under ${limits.maxChars} characters. ${limits.note}\n\n${factsBlock(facts)}`,
+          },
+        ],
+      },
+      parse: jsonParser((v) => {
+        const o = v as Record<string, unknown>;
+        const body = typeof o.body === "string" ? o.body.trim() : "";
+        if (!body) {
+          throw new AppError({
+            kind: "provider-error",
+            message: "The model returned an empty message body.",
+            remedy: "Retry, or pick a different model for the copywriting capability.",
+            retryable: true,
+          });
+        }
+        return {
+          channel,
+          variant,
+          subject: typeof o.subject === "string" && o.subject.trim() ? o.subject.trim() : null,
+          body,
+          observations: Array.isArray(o.observations)
+            ? (o.observations as unknown[]).filter((x): x is string => typeof x === "string")
+            : observations,
+        } satisfies OutreachDraft;
+      }),
+    });
+    draft = {
+      subject: outcome.value.subject,
+      body: outcome.value.body,
+      observations: outcome.value.observations,
+      uniqueness: null,
+      provider: outcome.provider,
+      model: outcome.model,
+      jobId: outcome.jobId,
+      costUsd: outcome.costUsd ?? null,
+      isMock: outcome.isMock,
+    };
+  }
 
   const message = await prisma.outreachMessage.create({
     data: {
       prospectId,
       channel,
       variant,
-      subject: outcome.value.subject,
-      body: outcome.value.body,
+      subject: draft.subject,
+      body: draft.body,
       status: "draft",
-      sequenceStep: variant.startsWith("followup") ? 1 : variant === "final" ? 2 : 0,
-      observationsJson: toJson(outcome.value.observations),
-      provider: outcome.provider,
-      model: outcome.model,
-      aiJobId: outcome.jobId,
+      sequenceStep: sequenceStepFor(variant),
+      observationsJson: toJson(draft.observations),
+      uniquenessJson: draft.uniqueness ? toJson(draft.uniqueness) : null,
+      provider: draft.provider,
+      model: draft.model,
+      aiJobId: draft.jobId,
       voiceId: voice.id === "builtin" ? null : voice.id,
       // Frozen at draft time so the confirmation dialog shows the address that
       // will actually be used, rather than re-resolving it at send.
@@ -215,7 +647,7 @@ export async function draftOutreach(
       // is what the "edited by you" badge in the queue actually means. Whether
       // a *model* was involved is a different question, answered by `provider`.
       generatedByAI: true,
-      costUsd: outcome.costUsd,
+      costUsd: draft.costUsd,
     },
   });
 
@@ -227,12 +659,12 @@ export async function draftOutreach(
     workspaceId,
     prospectId,
     type: "outreach.drafted",
-    message: `${variant} ${channel} draft created${outcome.isMock ? " (composed from stored data)" : ` by ${outcome.provider}`}.`,
-    meta: { messageId: message.id, isMock: outcome.isMock },
+    message: `${variant} ${channel} draft created${draft.isMock ? " (composed from stored data)" : ` by ${draft.provider}`}.`,
+    meta: { messageId: message.id, isMock: draft.isMock },
   });
 
   await refreshSuggestedTask(workspaceId, prospectId);
-  return { message, isMock: outcome.isMock };
+  return { message, isMock: draft.isMock };
 }
 
 /**

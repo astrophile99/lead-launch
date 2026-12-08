@@ -2,6 +2,7 @@ import { appConfig } from "@/config/app";
 import { GooglePlacesProvider } from "./google-places";
 import { MockBusinessDataProvider } from "./mock";
 import { OpenStreetMapProvider } from "./openstreetmap";
+import { ScavioProvider } from "./scavio";
 import type { BusinessDataProvider, ProviderHealth } from "./types";
 
 /**
@@ -15,11 +16,14 @@ import type { BusinessDataProvider, ProviderHealth } from "./types";
  *
  * Trade-offs are stated rather than hidden: OSM carries no ratings and no
  * review counts, so a workspace that scores heavily on reputation will want
- * Google. The provider health row says so.
+ * Scavio (Google Maps data, about a cent a page) or Google itself. The
+ * provider health row says so.
  */
 
 const registry: BusinessDataProvider[] = [
   new OpenStreetMapProvider(),
+  // About $0.01 per page of 20, with ratings and review counts OSM lacks.
+  new ScavioProvider(),
   new GooglePlacesProvider(),
   new MockBusinessDataProvider(),
 ];

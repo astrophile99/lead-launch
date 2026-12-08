@@ -1,13 +1,16 @@
 import Link from "next/link";
-import { appConfig } from "@/config/app";
+import { capabilities } from "@/config/app";
 import { getWorkspaceContext } from "@/db/workspace";
 import { forViewer } from "@/lib/guest";
-import { messagingHealth } from "@/providers/messaging";
+import { messagingHealth, resolveTransport } from "@/providers/messaging";
+import { getLeadPool } from "@/services/lead-pool";
+import { getSettings } from "@/services/settings";
+import { TodayPanel } from "@/components/features/TodayPanel";
 import { listVoices } from "@/services/voice";
 import { QueryTabs } from "@/components/ui/Tabs";
 import { ChannelStatus } from "@/components/features/OutreachActions";
 import { OutreachCenter } from "@/components/features/OutreachCenter";
-import { listQueue, parseQueueFilters } from "@/services/outreach-queue";
+import { approvedEmailsInOrder, listQueue, parseQueueFilters } from "@/services/outreach-queue";
 import { VoiceStudio, type VoiceView } from "@/components/features/VoiceStudio";
 import {
   Badge,
@@ -31,15 +34,25 @@ const CHANNEL_LABEL: Record<string, string> = {
 
 export default async function OutreachPage({ searchParams }: PageProps<"/outreach">) {
   const sp = await searchParams;
-  const tab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? "messages";
+  const hasQueueFilter = ["state", "channel", "q"].some((k) => sp[k] !== undefined);
+  const tab = (Array.isArray(sp.tab) ? sp.tab[0] : sp.tab) ?? (hasQueueFilter ? "messages" : "today");
   const ctx = await getWorkspaceContext();
   const { workspaceId } = ctx;
+  const readOnly = ctx.role === "viewer";
 
-  const [queue, health, voices] = forViewer(ctx, await Promise.all([
-    listQueue(workspaceId, parseQueueFilters(sp)),
-    messagingHealth(workspaceId),
-    listVoices(workspaceId),
-  ]));
+  const [queue, health, voices, pool, approved, settings, transport] = forViewer(
+    ctx,
+    await Promise.all([
+      listQueue(workspaceId, parseQueueFilters(sp)),
+      messagingHealth(workspaceId),
+      listVoices(workspaceId),
+      tab === "today" ? getLeadPool(workspaceId) : Promise.resolve(null),
+      tab === "today" ? approvedEmailsInOrder(workspaceId) : Promise.resolve([]),
+      getSettings(workspaceId),
+      resolveTransport(workspaceId, "email"),
+    ]),
+  );
+  const sending = pool?.sending ?? null;
 
   const byStatus = queue.counts;
 
@@ -59,6 +72,7 @@ export default async function OutreachPage({ searchParams }: PageProps<"/outreac
   }));
 
   const tabs = [
+    { id: "today", label: "Today", count: approved.length || undefined },
     { id: "messages", label: "Messages", count: byStatus.draft ?? 0 },
     { id: "voice", label: "Voice studio" },
     { id: "channels", label: "Channels", count: health.filter((h) => h.configured).length },
@@ -68,10 +82,19 @@ export default async function OutreachPage({ searchParams }: PageProps<"/outreac
     <>
       <PageHeader
         title="Outreach"
-        description="One queue for Gmail, WhatsApp and Instagram. Every message is written only from recorded observations, and nothing leaves the building until you read it and press send."
+        description="Choose the day's leads, write one email per practice about its own problem, and send what you approved, paced through the window. Nothing leaves until you read it and press send."
         meta={
           <>
-            <Badge tone="neutral">Limit: {appConfig.outreach.rateLimitPerHour}/hour</Badge>
+            {sending ? (
+              <Badge
+                tone={sending.canSendNow ? "ok" : "neutral"}
+                dot
+                title={sending.blockedReason ?? `${sending.remaining} more can go today.`}
+              >
+                {sending.sentToday}/{sending.cap} sent today · {sending.windowStart}–{sending.windowEnd}{" "}
+                {sending.zone}
+              </Badge>
+            ) : null}
             {health
               .filter((h) => h.configured)
               .map((h) => (
@@ -107,6 +130,18 @@ export default async function OutreachPage({ searchParams }: PageProps<"/outreac
       <QueryTabs basePath="/outreach" current={tab} tabs={tabs} />
 
       <div className="mt-5">
+        {/* ---------------------------------------------------------- today */}
+        {tab === "today" && pool ? (
+          <TodayPanel
+            pool={pool}
+            approved={approved}
+            replies={{ configured: capabilities.hasImap, lastCheckedAt: settings.repliesCheckedAt }}
+            canTransmit={!transport.manualOnly}
+            senderReady={Boolean(settings.senderName.trim())}
+            readOnly={readOnly}
+          />
+        ) : null}
+
         {/* ------------------------------------------------------- messages */}
         {tab === "messages" ? (
           <OutreachCenter rows={queue.rows} counts={queue.counts} />

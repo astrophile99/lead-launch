@@ -1,3 +1,4 @@
+import { prospectingVerdict } from "@/config/jurisdictions";
 import { prisma } from "@/db/client";
 import { AppError, toAppError } from "@/lib/errors";
 import { toJson } from "@/lib/json";
@@ -8,7 +9,19 @@ import type { BusinessRecord, DiscoveryQuery } from "@/types";
 import { logActivity, notify } from "./activity";
 import { auditMany } from "./audit";
 import { getSettings } from "./settings";
-import { recordUsage } from "./provider-usage";
+import { recordUsage, unitPriceFor } from "./provider-usage";
+
+/**
+ * Refuses a campaign in a country whose leads could not lawfully be emailed,
+ * before anything is fetched or paid for. See `prospectingVerdict`.
+ */
+async function assertCanProspect(workspaceId: string, country: string) {
+  const settings = await getSettings(workspaceId);
+  const verdict = prospectingVerdict(country, settings.countryRules);
+  if (!verdict.ok) {
+    throw new AppError({ kind: "blocked", message: verdict.reason, remedy: verdict.remedy });
+  }
+}
 
 /**
  * Campaign runner: DISCOVER -> DEDUPE -> PERSIST -> (optionally) AUDIT.
@@ -52,6 +65,8 @@ export async function createCampaign(workspaceId: string, input: CampaignInput) 
       remedy: "Lower the target and run the campaign again.",
     });
   }
+
+  await assertCanProspect(workspaceId, input.country);
 
   return prisma.campaign.create({
     data: {
@@ -111,7 +126,13 @@ export async function runCampaign(
     });
   }
 
+  await assertCanProspect(workspaceId, campaign.country);
+
   const provider = getBusinessDataProvider(campaign.provider);
+  const settings = await getSettings(workspaceId);
+  const unitPrice = provider.isMock ? null : unitPriceFor(provider.id);
+  // A paid provider stops paging at the campaign budget, where one is set.
+  const budgetUsd = unitPrice ? settings.campaignBudgetUsd : null;
 
   const log = startJob("discovery.run", {
     campaignId,
@@ -152,26 +173,49 @@ export async function runCampaign(
   try {
     let cursor: string | null = null;
     let pages = 0;
+    let spentUsd = 0;
 
     while (discovered < campaign.targetCount && pages < 12) {
       const remaining = campaign.targetCount - discovered;
 
-      const result = await provider.search({
-        ...query,
-        limit: remaining,
-        cursor,
-      });
+      if (budgetUsd != null && unitPrice && spentUsd + unitPrice > budgetUsd) {
+        providerNotes.push(
+          `Stopped at the campaign budget of $${budgetUsd.toFixed(2)} ($${spentUsd.toFixed(2)} spent on ${provider.label}).`,
+        );
+        break;
+      }
+
+      let result: Awaited<ReturnType<typeof provider.search>>;
+      try {
+        result = await provider.search({
+          ...query,
+          limit: remaining,
+          cursor,
+        });
+      } catch (e) {
+        // The first page failing is an error: an empty result would make an
+        // expired key look like an empty market. A later page failing keeps
+        // what was already found and says why it stopped.
+        if (pages === 0) throw e;
+        const err = toAppError(e, "Run the campaign again to fetch the rest.");
+        providerNotes.push(`Stopped after ${pages} page${pages === 1 ? "" : "s"}: ${err.message}`);
+        if (!provider.isMock) await recordUsage(workspaceId, provider.id, { errors: 1 });
+        break;
+      }
 
       pages++;
 
-      // One counted request per page, so the Google free allowance is a number
-      // the user can see in the AI Control Center rather than a surprise at
-      // the end of the month. Mock runs are not counted - they cost nothing.
+      // One counted request per page, so the Google free allowance and the
+      // Scavio credits are numbers the user can see in the AI Control Center
+      // rather than a surprise at the end of the month. Mock runs are not
+      // counted - they cost nothing.
       if (!provider.isMock) {
-        await recordUsage(workspaceId, provider.id, { requests: 1 });
+        const units = result.billedUnits ?? 1;
+        await recordUsage(workspaceId, provider.id, { requests: 1, units });
+        if (unitPrice) spentUsd += units * unitPrice;
       }
 
-      if (result.records.length === 0) break;
+      if (result.records.length === 0 && !result.nextCursor) break;
 
       for (const record of result.records) {
         if (discovered >= campaign.targetCount) break;

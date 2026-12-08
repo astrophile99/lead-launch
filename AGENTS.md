@@ -291,3 +291,9 @@ npm run lint && npm run typecheck && npm test && npm run build
 
 Then actually open the app and click through what you changed — including at
 375px, where most of the layout bugs are.
+
+## Current work: dental outreach handoff
+
+Before anything else in a new session, read `docs/handoff/README.md`. It holds the full state of the UK dental cold-outreach work (leads, sent emails, rules, Sellbird/Scavio notes) and the plan for moving it into this app (Zoho SMTP, Scavio discovery, UK PECR gate, warm-up cap, import).
+
+The folder is git-ignored because it names real practices, their staff and their addresses, so it exists only on the owner's machine. Keep it that way: never commit it, and never copy a lead's name or address into code, tests or placeholders. Use made-up examples ("Dr Smith", `northwind.example`).

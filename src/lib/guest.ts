@@ -34,6 +34,12 @@ const CONTACT_KEYS = new Set([
   // prospect record had just withheld.
   "url",
   "finalUrl",
+  // The legal-form check names the company behind a practice and the page
+  // that proves it; the greeting names the person. Each reaches the business.
+  "contactName",
+  "companyNumber",
+  "legalEntityName",
+  "legalFormEvidence",
 ]);
 
 /** Keys holding lists of the same (research results). */

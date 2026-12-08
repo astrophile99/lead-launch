@@ -41,6 +41,10 @@ import { SequenceButton } from "@/components/features/OutreachActions";
 import { ResearchPanel } from "@/components/features/ResearchPanel";
 import { ConversationTimeline } from "@/components/features/ConversationTimeline";
 import { getResearch } from "@/services/research";
+import { emailVerdictFor, legalLookupLinks } from "@/services/compliance";
+import { getCompanyRegistry } from "@/providers/company-registry";
+import { jurisdictionFor, type LegalForm } from "@/config/jurisdictions";
+import { LegalFormCard } from "@/components/features/LegalFormCard";
 import { prospectTimeline } from "@/services/outreach-queue";
 import {
   DraftOutreachControls,
@@ -101,12 +105,13 @@ export default async function ProspectPage({
   if (!prospectRow) notFound();
   const prospect = forViewer(ctx, prospectRow);
 
-  const [audit, opportunity, allTags, research, timeline] = forViewer(ctx, await Promise.all([
+  const [audit, opportunity, allTags, research, timeline, verdict] = forViewer(ctx, await Promise.all([
     latestAudit(prospect.id),
     latestOpportunity(prospect.id),
     prisma.tag.findMany({ where: { workspaceId }, orderBy: { name: "asc" } }),
     getResearch(workspaceId, prospect.businessId),
     prospectTimeline(workspaceId, prospect.id),
+    emailVerdictFor(workspaceId, prospectRow.business),
   ]));
 
   const b = prospect.business;
@@ -287,6 +292,30 @@ export default async function ProspectPage({
             </div>
 
             <div className="flex flex-col gap-5">
+              <LegalFormCard
+                readOnly={ctx.role === "viewer"}
+                view={{
+                  prospectId: prospect.id,
+                  country: b.country,
+                  verdict: {
+                    allowed: verdict.allowed,
+                    label: verdict.label,
+                    reason: verdict.reason,
+                    remedy: verdict.remedy,
+                    needsCheck: verdict.needsCheck,
+                  },
+                  legalForm: b.legalForm as LegalForm,
+                  legalFormSource: b.legalFormSource,
+                  legalFormEvidence: b.legalFormEvidence,
+                  companyNumber: b.companyNumber,
+                  legalEntityName: b.legalEntityName,
+                  checkedAt: b.legalFormCheckedAt?.toISOString() ?? null,
+                  contactName: b.contactName,
+                  links: ctx.guest ? [] : legalLookupLinks(b),
+                  canCheckRegister: Boolean(getCompanyRegistry(jurisdictionFor(b.country)?.code)),
+                }}
+              />
+
               <Panel>
                 <PanelHeader title="Next actions" hint="Derived from this prospect's actual state." />
                 {prospect.tasks.length === 0 ? (
@@ -518,10 +547,19 @@ export default async function ProspectPage({
                     <div className="flex flex-wrap gap-4 pt-1">
                       <div>
                         <p className="label mb-0.5">Suggested pricing</p>
-                        <p className="tabular text-ink font-semibold">
-                          {formatCurrency(salesAngle.suggestedPricing.low, salesAngle.suggestedPricing.currency)} –{" "}
-                          {formatCurrency(salesAngle.suggestedPricing.high, salesAngle.suggestedPricing.currency)}
-                        </p>
+                        {salesAngle.suggestedPricing.high > 0 && salesAngle.suggestedPricing.currency ? (
+                          <p className="tabular text-ink font-semibold">
+                            {formatCurrency(salesAngle.suggestedPricing.low, salesAngle.suggestedPricing.currency)} –{" "}
+                            {formatCurrency(salesAngle.suggestedPricing.high, salesAngle.suggestedPricing.currency)}
+                          </p>
+                        ) : (
+                          <p className="text-ink-2 font-medium">
+                            Not set.{" "}
+                            <Link href="/settings?tab=pricing" className="text-accent underline-offset-2 hover:underline">
+                              Add your price bands
+                            </Link>
+                          </p>
+                        )}
                         <p className="text-[11.5px] text-ink-3">{salesAngle.suggestedPricing.rationale}</p>
                       </div>
                       <div>

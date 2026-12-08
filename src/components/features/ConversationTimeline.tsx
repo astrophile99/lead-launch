@@ -35,6 +35,8 @@ const KIND_TONE: Record<string, Tone> = {
   opened: "ok",
   replied: "ok",
   failed: "danger",
+  bounced: "danger",
+  "auto-replied": "neutral",
   "opted-out": "neutral",
 };
 

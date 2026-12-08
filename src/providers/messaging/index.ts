@@ -1,8 +1,8 @@
 import { appConfig } from "@/config/app";
-import { AppError } from "@/lib/errors";
 import type { OutreachChannel } from "@/types";
 import { gmailProvider, GmailProvider } from "./gmail";
 import { InstagramGraphProvider } from "./instagram";
+import { smtpProvider } from "./smtp";
 import { WhatsAppCloudProvider } from "./whatsapp";
 import type {
   Eligibility,
@@ -13,121 +13,56 @@ import type {
   SendPayload,
 } from "./types";
 
-/** Resend — the only channel here with a straightforward, sanctioned transport. */
+/**
+ * Resend, kept only so Settings can say why it is not used.
+ *
+ * Resend's acceptable-use policy forbids cold outreach, and a transactional
+ * service that finds prospecting on its account suspends the account and, with
+ * it, the sending domain's reputation. So this provider never sends. It used
+ * to be the automatic fallback whenever Gmail was not connected, which turned
+ * a missing setting into a terms breach; it is now no transport at all.
+ */
+const RESEND_REFUSAL =
+  "Resend's acceptable-use policy forbids cold outreach, so the app never sends prospecting email through it. Connect your own mailbox over SMTP (Zoho: smtppro.zoho.in) or Gmail instead.";
+
 class ResendEmailProvider implements MessagingProvider {
   readonly id = "resend";
   readonly channel = "email" as const;
-  readonly label = "Resend (email)";
-  readonly manualOnly = false;
+  readonly label = "Resend (transactional only)";
+  readonly manualOnly = true;
 
   async isConfigured(): Promise<boolean> {
-    return Boolean(appConfig.email.resendKey && appConfig.email.fromAddress);
+    return false;
   }
 
   async health(): Promise<MessagingHealth> {
-    const configured = await this.isConfigured();
-    const missing: string[] = [];
-    if (!appConfig.email.resendKey) missing.push("RESEND_API_KEY");
-    if (!appConfig.email.fromAddress) missing.push("OUTREACH_FROM_EMAIL");
-
     return {
       id: this.id,
       channel: this.channel,
       label: this.label,
-      configured,
-      status: configured ? "connected" : "not-configured",
-      detail: configured
-        ? `Sending from ${appConfig.email.fromAddress}.`
-        : `Missing: ${missing.join(", ")}.`,
-      manualOnly: false,
-      setupHint:
-        "Create an API key at resend.com, verify the sending domain, then set RESEND_API_KEY and OUTREACH_FROM_EMAIL on the server.",
-      docsUrl: "https://resend.com/docs/introduction",
+      configured: false,
+      status: "manual",
+      detail: appConfig.email.resendKey
+        ? "A Resend key is present, and deliberately unused for outreach."
+        : "Not used for outreach.",
+      manualOnly: true,
+      setupHint: RESEND_REFUSAL,
+      docsUrl: "https://resend.com/legal/acceptable-use",
     };
   }
 
-  async eligibility(_workspaceId: string, to: MessagingTarget): Promise<Eligibility> {
-    if (!(await this.isConfigured())) return { canSend: false, reason: "Email is not connected." };
-    if (!to.email) {
-      return { canSend: false, reason: "No email address is on record for this business." };
-    }
-    return { canSend: true, reason: "Ready to send." };
+  async eligibility(): Promise<Eligibility> {
+    return { canSend: false, reason: RESEND_REFUSAL };
   }
 
   async testConnection(): Promise<{ ok: boolean; detail: string }> {
-    if (!(await this.isConfigured())) {
-      return { ok: false, detail: "RESEND_API_KEY or OUTREACH_FROM_EMAIL is missing." };
-    }
-    try {
-      const res = await fetch("https://api.resend.com/domains", {
-        headers: { authorization: `Bearer ${appConfig.email.resendKey}` },
-      });
-      if (!res.ok) {
-        return { ok: false, detail: `Resend returned HTTP ${res.status}. Check the API key.` };
-      }
-      const data = (await res.json()) as { data?: { name: string; status: string }[] };
-      const domains = data.data ?? [];
-      const from = appConfig.email.fromAddress?.split("@")[1];
-      const match = domains.find((d) => d.name === from);
-      if (from && !match) {
-        return {
-          ok: false,
-          detail: `The key is valid but "${from}" is not a verified domain on this Resend account.`,
-        };
-      }
-      return {
-        ok: true,
-        detail: match
-          ? `Key valid; ${match.name} is ${match.status}.`
-          : `Key valid; ${domains.length} domain(s) on the account.`,
-      };
-    } catch (e) {
-      return { ok: false, detail: e instanceof Error ? e.message : "Could not reach Resend." };
-    }
+    // Nothing to test: a working key would not change the answer.
+    return { ok: false, detail: RESEND_REFUSAL };
   }
 
-  async send(_workspaceId: string, payload: SendPayload): Promise<SendOutcome> {
-    if (!(await this.isConfigured())) {
-      return {
-        status: "manual",
-        detail: "No email transport is configured, so nothing was sent.",
-      };
-    }
-    if (!payload.to.email) {
-      throw new AppError({
-        kind: "invalid-input",
-        message: `No email address on record for ${payload.to.name}.`,
-        remedy: "Add an email to the business record, or use a different channel.",
-      });
-    }
-
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${appConfig.email.resendKey}`,
-      },
-      body: JSON.stringify({
-        from: appConfig.email.fromAddress,
-        to: [payload.to.email],
-        subject: payload.subject ?? "Hello",
-        text: payload.body,
-      }),
-    });
-
-    if (!res.ok) {
-      const detail = await res.text();
-      throw new AppError({
-        kind: res.status === 429 ? "rate-limited" : "provider-error",
-        message: `Resend rejected the message (HTTP ${res.status}).`,
-        remedy: "Check that the sending domain is verified and the from address matches it.",
-        retryable: res.status >= 500 || res.status === 429,
-        detail: detail.slice(0, 300),
-      });
-    }
-
-    const data = (await res.json()) as { id?: string };
-    return { status: "sent", externalId: data.id ?? null, detail: `Delivered to ${payload.to.email}.` };
+  async send(): Promise<SendOutcome> {
+    // Never transmits. "manual" is the honest outcome: nothing left the app.
+    return { status: "manual", detail: RESEND_REFUSAL };
   }
 }
 
@@ -178,6 +113,7 @@ class ManualProvider implements MessagingProvider {
 
 const resend = new ResendEmailProvider();
 const gmail = gmailProvider;
+const smtp = smtpProvider;
 const whatsapp = new WhatsAppCloudProvider();
 const instagram = new InstagramGraphProvider();
 
@@ -195,8 +131,16 @@ const generic = new ManualProvider(
   "This channel has no transport. Copy the message wherever you need it.",
 );
 
+/** What email resolves to when no mailbox is connected: honest "send by hand". */
+const emailByHand = new ManualProvider(
+  "email-manual",
+  "email",
+  "Email (send by hand)",
+  "No email transport is configured, so nothing was sent. Set SMTP_HOST, SMTP_USER and SMTP_PASS for your own mailbox (Zoho: smtppro.zoho.in), or connect Gmail. Until then, copy the approved email into your mail app.",
+);
+
 const BY_CHANNEL: Record<OutreachChannel, MessagingProvider> = {
-  email: gmail,
+  email: smtp,
   whatsapp,
   instagram,
   linkedin,
@@ -204,15 +148,19 @@ const BY_CHANNEL: Record<OutreachChannel, MessagingProvider> = {
 };
 
 /**
- * Email has two transports.
+ * Email has two transports, both of them the operator's own mailbox.
  *
- * Gmail is preferred when an account is connected, because the message then
- * lives in the operator's own Sent folder and threads with any reply. Resend is
- * the fallback for a transactional-style setup with a verified domain. Which
- * one carried a message is recorded on the row - never inferred later.
+ * SMTP comes first when it is configured: it is the mailbox the operator
+ * actually reads (Zoho, for this studio), so replies, bounces and the Sent copy
+ * all live in one place. Gmail is next, for a workspace that connected a Google
+ * account. With neither, email is "send by hand" - never Resend, whose terms
+ * forbid cold outreach. Which transport carried a message is recorded on the
+ * row, never inferred later.
  */
 export async function getEmailTransport(workspaceId: string): Promise<MessagingProvider> {
-  return (await gmail.isConfigured(workspaceId)) ? gmail : resend;
+  if (await smtp.isConfigured()) return smtp;
+  if (await gmail.isConfigured(workspaceId)) return gmail;
+  return emailByHand;
 }
 
 export async function resolveTransport(
@@ -228,14 +176,14 @@ export function getMessagingProvider(channel: OutreachChannel): MessagingProvide
 }
 
 export function listMessagingProviders(): MessagingProvider[] {
-  return [gmail, resend, whatsapp, instagram, linkedin, generic];
+  return [smtp, gmail, resend, whatsapp, instagram, linkedin, generic];
 }
 
 export async function messagingHealth(workspaceId: string): Promise<MessagingHealth[]> {
   return Promise.all(listMessagingProviders().map((p) => p.health(workspaceId)));
 }
 
-export { gmail, resend, GmailProvider };
+export { gmail, resend, smtp, GmailProvider };
 export { disconnectGmail, GOOGLE_SCOPES } from "./gmail";
 export type { GmailConnection } from "./gmail";
 export type {

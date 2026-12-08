@@ -26,8 +26,19 @@ const UNIT_PRICE: Record<string, number | null> = {
   crawl: 0, // Our own bandwidth.
   pagespeed: 0, // Free tier; a key only raises the quota.
   gmail: 0,
+  smtp: 0, // Your own mailbox.
+  imap: 0,
   meta: null,
+  // Scavio bills in credits, about $0.01 each, one credit per page of 20
+  // results. Priced per credit, not per request: see `units` below.
+  scavio: 0.01,
+  "companies-house": 0, // Free public API, rate-limited.
 };
+
+/** USD per billed unit, or null where no price is configured. */
+export function unitPriceFor(provider: string): number | null {
+  return UNIT_PRICE[provider] ?? null;
+}
 
 export function periodKey(at: Date = new Date()): string {
   return `${at.getUTCFullYear()}-${String(at.getUTCMonth() + 1).padStart(2, "0")}`;
@@ -36,10 +47,20 @@ export function periodKey(at: Date = new Date()): string {
 export async function recordUsage(
   workspaceId: string,
   provider: string,
-  delta: { requests?: number; cachedHits?: number; errors?: number },
+  delta: {
+    requests?: number;
+    cachedHits?: number;
+    errors?: number;
+    /**
+     * Billed units, where the provider bills by something other than the
+     * request (Scavio's credits). Defaults to the request count.
+     */
+    units?: number;
+  },
 ): Promise<void> {
   const period = periodKey();
   const requests = delta.requests ?? 0;
+  const billable = delta.units ?? requests;
   const price = UNIT_PRICE[provider];
 
   await prisma.providerUsage.upsert({
@@ -51,14 +72,14 @@ export async function recordUsage(
       requests,
       cachedHits: delta.cachedHits ?? 0,
       errors: delta.errors ?? 0,
-      estimatedUsd: price != null ? requests * price : null,
+      estimatedUsd: price != null ? billable * price : null,
       lastRequestAt: requests > 0 ? new Date() : null,
     },
     update: {
       requests: { increment: requests },
       cachedHits: { increment: delta.cachedHits ?? 0 },
       errors: { increment: delta.errors ?? 0 },
-      ...(price != null ? { estimatedUsd: { increment: requests * price } } : {}),
+      ...(price != null ? { estimatedUsd: { increment: billable * price } } : {}),
       ...(requests > 0 ? { lastRequestAt: new Date() } : {}),
     },
   });
@@ -87,7 +108,11 @@ const LABELS: Record<string, string> = {
   crawl: "Direct website crawl",
   pagespeed: "PageSpeed Insights",
   gmail: "Gmail API",
+  smtp: "Your mailbox (SMTP)",
+  imap: "Reply detection (IMAP)",
   meta: "Meta Graph API",
+  scavio: "Scavio (Google Maps)",
+  "companies-house": "Companies House",
 };
 
 const NOTES: Record<string, string> = {
@@ -101,6 +126,11 @@ const NOTES: Record<string, string> = {
   pagespeed: "Free. A key raises the quota rather than unlocking the API.",
   gmail: "Free within Google's per-account sending limits.",
   meta: "Conversation-priced by Meta for WhatsApp; Instagram messaging is not billed per message.",
+  smtp: "Your own mailbox. Free; the limit that matters is the daily cap, which protects its reputation.",
+  imap: "Your own mailbox, read-only. Free.",
+  scavio:
+    "About $0.01 a credit, one credit per page of 20 places. Used only after OpenStreetMap, because it costs money.",
+  "companies-house": "Free. Used to confirm a UK practice is a limited company before it is emailed.",
 };
 
 export async function getUsage(workspaceId: string, period = periodKey()): Promise<UsageRow[]> {

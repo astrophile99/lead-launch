@@ -1,5 +1,7 @@
 import { DEFAULT_SCORING_WEIGHTS, type ScoringWeights } from "@/config/scoring";
 import type { CostMode } from "@/config/ai";
+import { DEFAULT_SENDING_POLICY, type SendingPolicy } from "@/config/sending";
+import type { CountryRuleOverrides, PricingBands } from "@/types";
 import { cache } from "react";
 import { prisma } from "@/db/client";
 import { fromJson, toJson } from "@/lib/json";
@@ -33,6 +35,44 @@ export type WorkspaceSettings = {
 
   /** Setup checklist items the user chose to dismiss. */
   dismissedSetupSteps: string[];
+
+  /** When email may go out and how much: window, gaps, warm-up ramp. */
+  sendingPolicy: SendingPolicy;
+
+  /**
+   * Who the email is from, beyond a first name. These end up in every email's
+   * sign-off, so they are the sender's own words, never generated.
+   */
+  senderCompany: string;
+  senderWebsite: string;
+  /**
+   * A postal address. Required in commercial email to the US (CAN-SPAM) and
+   * expected in Canada and Australia; with none, email to those countries is
+   * held back rather than sent without it.
+   */
+  senderPostalAddress: string;
+  /**
+   * How the sender introduces themselves, in one sentence, word for word
+   * ("I run Northwind Studio, a small studio that builds websites and online booking
+   * for small businesses."). Empty means the email introduces the sender by
+   * name and company only.
+   */
+  senderIntro: string;
+
+  /** The offer and the ask every first email builds towards. */
+  outreachOffer: string;
+  outreachCta: string;
+  /** Appended to every email, word for word. */
+  optOutLine: string;
+
+  /** Per-country overrides of the cold-email rules ("allow" or "block"). */
+  countryRules: CountryRuleOverrides;
+
+  /** Price bands quoted in proposals, in the studio's own currency. */
+  pricingBands: PricingBands | null;
+
+  /** When the mailbox was last checked for replies (ISO), or null. */
+  repliesCheckedAt: string | null;
 };
 
 const DEFAULTS: WorkspaceSettings = {
@@ -57,6 +97,21 @@ const DEFAULTS: WorkspaceSettings = {
   notifyOnFollowUpDue: true,
 
   dismissedSetupSteps: [],
+
+  sendingPolicy: DEFAULT_SENDING_POLICY,
+
+  senderCompany: "",
+  senderWebsite: "",
+  senderPostalAddress: "",
+  senderIntro: "",
+
+  outreachOffer: "a free mockup of your homepage, walked through on a 15-minute video call",
+  outreachCta: "If it's worth a look, reply with a day and time next week that suits you.",
+  optOutLine: `Not relevant? Just reply "no thanks" and I won't email again.`,
+
+  countryRules: {},
+  pricingBands: null,
+  repliesCheckedAt: null,
 };
 
 const KEY_BY_FIELD: Record<keyof WorkspaceSettings, string> = {
@@ -77,6 +132,17 @@ const KEY_BY_FIELD: Record<keyof WorkspaceSettings, string> = {
   notifyOnReply: "notify.reply",
   notifyOnFollowUpDue: "notify.followUpDue",
   dismissedSetupSteps: "setup.dismissed",
+  sendingPolicy: "outreach.sendingPolicy",
+  senderCompany: "outreach.senderCompany",
+  senderWebsite: "outreach.senderWebsite",
+  senderPostalAddress: "outreach.senderPostalAddress",
+  senderIntro: "outreach.senderIntro",
+  outreachOffer: "outreach.offer",
+  outreachCta: "outreach.cta",
+  optOutLine: "outreach.optOutLine",
+  countryRules: "compliance.countryRules",
+  pricingBands: "pricing.bands",
+  repliesCheckedAt: "outreach.repliesCheckedAt",
 };
 
 /**
@@ -108,6 +174,17 @@ async function loadSettings(workspaceId: string): Promise<WorkspaceSettings> {
     notifyOnReply: read("notifyOnReply"),
     notifyOnFollowUpDue: read("notifyOnFollowUpDue"),
     dismissedSetupSteps: read("dismissedSetupSteps"),
+    sendingPolicy: read("sendingPolicy"),
+    senderCompany: read("senderCompany"),
+    senderWebsite: read("senderWebsite"),
+    senderPostalAddress: read("senderPostalAddress"),
+    senderIntro: read("senderIntro"),
+    outreachOffer: read("outreachOffer"),
+    outreachCta: read("outreachCta"),
+    optOutLine: read("optOutLine"),
+    countryRules: read("countryRules"),
+    pricingBands: read("pricingBands"),
+    repliesCheckedAt: read("repliesCheckedAt"),
   };
 }
 
