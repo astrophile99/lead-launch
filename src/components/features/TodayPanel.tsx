@@ -532,7 +532,7 @@ function LeadList({ pool, readOnly, senderReady }: { pool: LeadPool; readOnly: b
             <strong className="font-semibold">
               {pool.shortfall} lead{pool.shortfall === 1 ? "" : "s"} short.
             </strong>{" "}
-            Search for about {pool.suggestion.count} more {pool.suggestion.category.toLowerCase()}s in{" "}
+            Search for about {pool.suggestion.count} more {pool.suggestion.category.toLowerCase()} leads in{" "}
             {pool.suggestion.city} with {pool.suggestion.provider} ({pool.suggestion.estimate}).{" "}
             <Link href={pool.suggestion.href} className="text-accent underline-offset-2 hover:underline">
               Set up the search

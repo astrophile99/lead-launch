@@ -300,7 +300,9 @@ export async function getLeadPool(workspaceId: string, now = new Date()): Promis
       city,
       country,
       count,
-      provider: provider.label,
+      // The label may carry its own price note ("OpenStreetMap (free)"); the
+      // estimate says that already.
+      provider: provider.label.replace(/\s*\([^)]*\)\s*$/, ""),
       estimate,
       href: `/discover?${params.toString()}#new-campaign`,
     };

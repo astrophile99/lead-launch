@@ -27,7 +27,9 @@ export function QueryTabs({
             aria-current={active ? "page" : undefined}
             scroll={false}
             className={cn(
-              "relative px-3 h-8 flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors",
+              // shrink-0: main sets min-width 0 on flex children, which would
+              // squeeze labels into each other instead of letting the strip scroll.
+              "relative shrink-0 px-3 h-8 flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors",
               active ? "text-ink font-medium" : "text-ink-3 hover:text-ink",
             )}
           >
