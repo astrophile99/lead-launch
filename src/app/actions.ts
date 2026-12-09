@@ -35,6 +35,7 @@ import { AppError, toAppError } from "@/lib/errors";
 import { toJson } from "@/lib/json";
 import { getDeploymentProvider } from "@/providers/deployment";
 import { logActivity } from "@/services/activity";
+import { createMcpToken, revokeMcpToken } from "@/services/mcp-tokens";
 import { auditMany, auditProspect } from "@/services/audit";
 import { createCampaign, runCampaign } from "@/services/discovery";
 import { analyseOpportunity, rescoreAll, refreshSuggestedTask } from "@/services/opportunity";
@@ -1824,5 +1825,29 @@ export async function sendOneApprovedAction(messageId: string): Promise<
       }
       throw err;
     }
+  });
+}
+
+/* ---------------------------------------------------------------- claude (mcp) */
+
+/**
+ * Generates the token Claude uses to reach this workspace over MCP, replacing
+ * any earlier one. Returned once: only its hash is stored.
+ */
+export async function createMcpTokenAction(): Promise<ActionResult<{ token: string }>> {
+  return act(async (workspaceId) => {
+    const ctx = await getWorkspaceContext();
+    assertRate(`mcp-token:${workspaceId}`, 5, 60_000, "token generation");
+    const token = await createMcpToken(workspaceId, ctx.userId);
+    revalidatePath("/settings");
+    return { token };
+  });
+}
+
+export async function revokeMcpTokenAction(): Promise<ActionResult> {
+  return act(async (workspaceId) => {
+    await revokeMcpToken(workspaceId);
+    revalidatePath("/settings");
+    return undefined;
   });
 }

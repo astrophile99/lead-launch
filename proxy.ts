@@ -18,6 +18,11 @@ function isPublicPath(pathname: string) {
 }
 
 export async function proxy(request: NextRequest) {
+  // Claude's MCP endpoint has no browser session to check: it authenticates
+  // every request itself with its bearer token, and redirecting it to the
+  // sign-in page would only turn a clear 401 into an HTML page.
+  if (request.nextUrl.pathname === "/api/mcp") return NextResponse.next();
+
   const response = NextResponse.next({
     request: {
       headers: request.headers,

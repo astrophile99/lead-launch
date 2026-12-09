@@ -11,6 +11,8 @@ import { gmail, GOOGLE_SCOPES } from "@/providers/messaging";
 import { storageHealth } from "@/providers/storage";
 import { cacheEffectiveness, getUsage } from "@/services/provider-usage";
 import { GmailSettings } from "@/components/features/GmailSettings";
+import { McpTokenCard } from "@/components/features/McpTokenCard";
+import { mcpTokenStatus } from "@/services/mcp-tokens";
 import {
   CountryRulesTable,
   PricingForm,
@@ -60,6 +62,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     usage,
     cache,
     storage,
+    mcpToken,
   ] = await Promise.all([
     prisma.workspace.findUnique({ where: { id: ctx.workspaceId } }),
     getSettings(ctx.workspaceId),
@@ -74,6 +77,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     getUsage(ctx.workspaceId),
     cacheEffectiveness(ctx.workspaceId),
     storageHealth(),
+    mcpTokenStatus(ctx.workspaceId),
   ]);
 
   const gmailView = { connection: gmailRow, health: gmailHealth, scopes: GOOGLE_SCOPES };
@@ -88,6 +92,7 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
     { id: "sending", label: "Sending" },
     { id: "compliance", label: "Compliance" },
     { id: "pricing", label: "Pricing" },
+    { id: "claude", label: "Claude" },
     { id: "gmail", label: "Gmail" },
     { id: "whatsapp", label: "WhatsApp" },
     { id: "instagram", label: "Instagram" },
@@ -139,6 +144,14 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
               }}
             />
           </div>
+        ) : null}
+
+        {tab === "claude" ? (
+          <McpTokenCard
+            status={ctx.guest ? { exists: false } : mcpToken}
+            endpoint={`${webhookBase}/api/mcp`}
+            readOnly={ctx.role === "viewer"}
+          />
         ) : null}
 
         {tab === "compliance" ? (

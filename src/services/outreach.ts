@@ -14,14 +14,14 @@ import { buildPlaybook, strengthFor, type PlaybookItem } from "@/lib/outreach-pl
 import type { AuditSignals, OutreachChannel, OutreachDraft, OutreachVariant, SalesAngle } from "@/types";
 import { factsBlock, jsonParser, runAIJob } from "./ai-jobs";
 import { logActivity, notify } from "./activity";
-import { assertEmailAllowed } from "./compliance";
+import { assertEmailAllowed, emailVerdictFor } from "./compliance";
 import { getSettings, type WorkspaceSettings } from "./settings";
 import { latestOpportunity, refreshSuggestedTask } from "./opportunity";
 import { resolveTransport } from "@/providers/messaging";
 import { identifierFor } from "./optouts";
-import { approveForSend, sendApproved } from "./outreach-queue";
+import { approveForSend, editMessage, sendApproved } from "./outreach-queue";
 import type { ExtractedSite } from "./research";
-import { measureUniqueness, type Uniqueness } from "./uniqueness";
+import { measureUniqueness, recordUniqueness, type Uniqueness } from "./uniqueness";
 import { getActiveVoice, voiceInstructions, type Voice } from "./voice";
 
 /**
@@ -321,17 +321,20 @@ async function writeEmailCore(input: {
  * Writes one email, measures it against every other business's email, and
  * rewrites it once if it reads like a copy.
  */
-async function draftEmail(input: {
-  workspaceId: string;
+/**
+ * Everything a writer needs for one business's email: the frame added around
+ * it, the problems worth naming, the sender, and the limits. Shared by the
+ * in-app writer and by Claude over MCP, so both write from the same facts.
+ */
+async function emailContext(input: {
   prospectId: string;
   business: BusinessForEmail;
   variant: OutreachVariant;
   observations: string[];
   angle: SalesAngle | null;
   settings: WorkspaceSettings;
-  voice: Voice;
 }) {
-  const { workspaceId, prospectId, business, variant, settings } = input;
+  const { prospectId, business, variant, settings } = input;
   const followUp = isFollowUpVariant(variant);
   const sequenceStep = sequenceStepFor(variant);
   const frame = emailFrameFor(settings, business, { followUp });
@@ -382,6 +385,22 @@ async function draftEmail(input: {
     spelling: j?.code === "US" ? "American" : "British",
     previous,
   };
+
+  return { followUp, sequenceStep, frame, previous, facts };
+}
+
+async function draftEmail(input: {
+  workspaceId: string;
+  prospectId: string;
+  business: BusinessForEmail;
+  variant: OutreachVariant;
+  observations: string[];
+  angle: SalesAngle | null;
+  settings: WorkspaceSettings;
+  voice: Voice;
+}) {
+  const { workspaceId, prospectId, business, variant, settings } = input;
+  const { followUp, sequenceStep, frame, previous, facts } = await emailContext(input);
 
   const write = (avoidPhrases: string[], avoidProblem: string | null) =>
     writeEmailCore({
@@ -726,6 +745,188 @@ export async function recordReply(workspaceId: string, messageId: string, detail
     link: `/prospects/${message.prospectId}?tab=outreach`,
   });
   await refreshSuggestedTask(workspaceId, message.prospectId);
+}
+
+/* ------------------------------------------------- written outside the app */
+
+/**
+ * The brief for an email written outside the app, by Claude over MCP: the same
+ * facts and rules the in-app writer gets, and the frame that will be added
+ * around the text word for word.
+ */
+export async function emailBriefFor(workspaceId: string, prospectId: string, variant: OutreachVariant) {
+  const prospect = await prisma.prospect.findFirst({
+    where: { id: prospectId, workspaceId },
+    include: { business: true },
+  });
+  if (!prospect) {
+    throw new AppError({ kind: "not-found", message: "Prospect not found.", remedy: "List the lead pool again." });
+  }
+  const [verdict, settings, voice, opportunity, observations] = await Promise.all([
+    emailVerdictFor(workspaceId, prospect.business),
+    getSettings(workspaceId),
+    getActiveVoice(workspaceId),
+    latestOpportunity(prospectId),
+    observationsFor(prospectId),
+  ]);
+  const followUp = isFollowUpVariant(variant);
+  const { frame, facts } = await emailContext({
+    prospectId,
+    business: prospect.business,
+    variant,
+    observations,
+    angle: (opportunity?.salesAngle as SalesAngle | null) ?? null,
+    settings,
+  });
+  const rules = (followUp ? FOLLOW_UP_SYSTEM : EMAIL_SYSTEM).replace(/\n*Return one JSON object[\s\S]*$/, "");
+  return {
+    lawful: { allowed: verdict.allowed, label: verdict.label, reason: verdict.reason, remedy: verdict.remedy },
+    groundedIn: observations.length,
+    rules: `${rules}\n\n--- How this sender writes ---\n${voiceInstructions(voice)}`,
+    facts,
+    addedAroundYourText: assembleEmail("[your text goes here]", frame),
+  };
+}
+
+/**
+ * Saves an email Claude wrote over MCP as a draft. It passes through what an
+ * in-app draft does: the law of the recipient's country, grounding in recorded
+ * observations, the sender's frame added word for word (so the opt-out line
+ * and postal address cannot be dropped), and the sameness measure.
+ *
+ * It only ever writes a draft. A draft Claude replaces goes back to review even
+ * if it was approved, because approval is of specific words.
+ */
+export async function saveWrittenEmail(
+  workspaceId: string,
+  prospectId: string,
+  input: { variant: OutreachVariant; subject: string | null; body: string; observations: string[]; writer: string },
+) {
+  const prospect = await prisma.prospect.findFirst({
+    where: { id: prospectId, workspaceId },
+    include: { business: true },
+  });
+  if (!prospect) {
+    throw new AppError({ kind: "not-found", message: "Prospect not found.", remedy: "List the lead pool again." });
+  }
+  await assertEmailAllowed(workspaceId, prospectId, prospect.business);
+
+  const [settings, voice, opportunity, observations] = await Promise.all([
+    getSettings(workspaceId),
+    getActiveVoice(workspaceId),
+    latestOpportunity(prospectId),
+    observationsFor(prospectId),
+  ]);
+  if (observations.length === 0) {
+    throw new AppError({
+      kind: "conflict",
+      message: "There are no recorded observations to write from.",
+      remedy: "Prepare this lead in the app (research and audit) first, then read its brief again.",
+    });
+  }
+
+  const { followUp, sequenceStep, frame, previous, facts } = await emailContext({
+    prospectId,
+    business: prospect.business,
+    variant: input.variant,
+    observations,
+    angle: (opportunity?.salesAngle as SalesAngle | null) ?? null,
+    settings,
+  });
+
+  const core = coreOf(input.body, frameLines(frame));
+  if (!core) {
+    throw new AppError({
+      kind: "invalid-input",
+      message: "After the greeting, sign-off and frame lines were removed, nothing was left.",
+      remedy: "Send only the middle of the email: the problem, what it costs, the offer.",
+    });
+  }
+  const subject = followUp
+    ? `Re: ${(previous?.subject ?? prospect.business.name).replace(/^(re:\s*)+/i, "")}`
+    : input.subject?.trim() || null;
+  if (!subject) {
+    throw new AppError({ kind: "invalid-input", message: "A first email needs a subject.", remedy: "Pass a subject of 3 to 7 words." });
+  }
+  const body = assembleEmail(core, frame);
+  const words = core.split(/\s+/).filter(Boolean).length;
+  const maxWords = typeof facts.maxWords === "number" ? facts.maxWords : WORDS.normal;
+
+  const existing = await prisma.outreachMessage.findFirst({
+    where: { prospectId, channel: "email", sequenceStep, status: { in: ["draft", "approved"] } },
+    orderBy: { createdAt: "desc" },
+    select: { id: true },
+  });
+
+  let messageId: string;
+  if (existing) {
+    await editMessage(workspaceId, existing.id, { subject, body });
+    messageId = existing.id;
+    await prisma.outreachMessage.update({
+      where: { id: messageId },
+      data: {
+        variant: input.variant,
+        generatedByAI: true,
+        provider: input.writer,
+        model: null,
+        aiJobId: null,
+        costUsd: null,
+        observationsJson: toJson(input.observations.length ? input.observations : observations),
+      },
+    });
+  } else {
+    const message = await prisma.outreachMessage.create({
+      data: {
+        prospectId,
+        channel: "email",
+        variant: input.variant,
+        subject,
+        body,
+        status: "draft",
+        sequenceStep,
+        observationsJson: toJson(input.observations.length ? input.observations : observations),
+        provider: input.writer,
+        voiceId: voice.id === "builtin" ? null : voice.id,
+        recipient: identifierFor("email", prospect.business),
+        transport: (await resolveTransport(workspaceId, "email")).id,
+        generatedByAI: true,
+        // Written under the user's own Claude plan: no per-call price here.
+        costUsd: null,
+      },
+    });
+    messageId = message.id;
+    await prisma.outreachEvent.create({
+      data: { messageId, type: "created", detail: `email/${input.variant} written by ${input.writer}` },
+    });
+    await logActivity({
+      workspaceId,
+      prospectId,
+      type: "outreach.drafted",
+      message: `${input.variant} email draft written by ${input.writer}.`,
+      meta: { messageId },
+    });
+    await refreshSuggestedTask(workspaceId, prospectId);
+  }
+
+  const uniqueness = await measureUniqueness(workspaceId, { messageId, prospectId, body, sequenceStep, against: "all" });
+  await recordUniqueness(messageId, uniqueness);
+
+  return {
+    messageId,
+    status: "draft" as const,
+    replacedExisting: Boolean(existing),
+    subject,
+    body,
+    words,
+    maxWords,
+    uniqueness: {
+      score: uniqueness.score,
+      limit: uniqueness.limit,
+      tooSimilar: uniqueness.score > uniqueness.limit,
+      similarTo: uniqueness.similarTo?.businessName ?? null,
+      sharedPhrases: uniqueness.shared,
+    },
+  };
 }
 
 export async function optOut(workspaceId: string, prospectId: string) {
