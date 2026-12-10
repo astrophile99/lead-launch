@@ -241,6 +241,14 @@ labelled "Mock providers".
   structural protection is that models have no tools: nothing a model returns
   can send, build or deploy.
 
+## Claude over MCP
+
+`/api/mcp` lets Claude work the CRM with a token from Settings → Claude. The
+tools are in `src/services/mcp.ts`, and the limit is which tools exist: nothing
+there may send, approve, build, deploy, delete a record or run a discovery
+search. `propose_search` only creates a draft campaign; a person runs it.
+`tests/mcp.test.ts` lists every writing tool, so adding one is deliberate.
+
 ## Client/server boundary
 
 A client component must never *value*-import from `src/services/` or `src/db/`.

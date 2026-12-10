@@ -65,10 +65,22 @@ const OVERPASS_FALLBACKS = [
   "https://overpass.private.coffee/api/interpreter",
 ];
 
+/**
+ * This app's public address. On Vercel, a missing APP_URL (or one left pointing
+ * at localhost) falls back to the production domain Vercel reports, so links
+ * never send someone to their own machine.
+ */
+function resolveAppUrl(): string {
+  const configured = env("APP_URL");
+  const vercel = env("VERCEL_PROJECT_PRODUCTION_URL");
+  if (vercel && (!configured || configured.includes("//localhost"))) return `https://${vercel}`;
+  return configured ?? "http://localhost:3000";
+}
+
 export const appConfig = {
   mode: (env("APP_MODE") ?? "demo") as AppMode,
   defaultWorkspaceSlug: env("DEFAULT_WORKSPACE_SLUG") ?? "studio",
-  appUrl: env("APP_URL") ?? "http://localhost:3000",
+  appUrl: resolveAppUrl(),
   isProduction: process.env.NODE_ENV === "production",
 
   database: {

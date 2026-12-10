@@ -80,13 +80,28 @@ describe("MCP authentication", () => {
 describe("what Claude can do", () => {
   it("has no tool that sends, approves, builds, deploys or discovers", () => {
     const names = MCP_TOOLS.map((t) => t.name);
-    for (const n of names) expect(n).not.toMatch(/send|approve|build|deploy|discover|campaign|delete/i);
-    expect(MCP_TOOLS.filter((t) => t.writes).map((t) => t.name).sort()).toEqual(["add_note", "mark_reply", "save_draft"]);
+    for (const n of names) expect(n).not.toMatch(/send|approve|build|deploy|discover|campaign|delete|run/i);
+    expect(MCP_TOOLS.filter((t) => t.writes).map((t) => t.name).sort()).toEqual([
+      "add_note",
+      "audit_prospect",
+      "complete_task",
+      "create_task",
+      "mark_reply",
+      "prepare_leads",
+      "propose_search",
+      "save_draft",
+      "set_stage",
+      "tag_prospects",
+      "update_prospect",
+    ]);
   });
 
-  it("cannot even import the functions that send or build", () => {
+  it("cannot even import the functions that send, build or run a paid search", () => {
     const source = readFileSync(path.resolve(import.meta.dirname, "../src/services/mcp.ts"), "utf8");
-    expect(source).not.toMatch(/\b(sendApproved|approveForSend|sendMessage|approveMessage|startBuild|bulkSend)\b/);
+    expect(source).not.toMatch(/\b(sendApproved|approveForSend|sendMessage|approveMessage|startBuild|bulkSend|runCampaign)\b/);
+    // Taking a tag off is the only deletion. Records are never removed.
+    const deletions = source.match(/prisma\.\w+\.delete\w*/g) ?? [];
+    expect(deletions).toEqual(["prisma.prospectTag.deleteMany"]);
   });
 
   it("publishes a JSON schema for every tool", async () => {

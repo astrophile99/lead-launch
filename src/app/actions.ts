@@ -36,6 +36,7 @@ import { toJson } from "@/lib/json";
 import { getDeploymentProvider } from "@/providers/deployment";
 import { logActivity } from "@/services/activity";
 import { createMcpToken, revokeMcpToken } from "@/services/mcp-tokens";
+import { setProspectStage } from "@/services/prospect-updates";
 import { auditMany, auditProspect } from "@/services/audit";
 import { createCampaign, runCampaign } from "@/services/discovery";
 import { analyseOpportunity, rescoreAll, refreshSuggestedTask } from "@/services/opportunity";
@@ -572,31 +573,7 @@ export async function setStageAction(
 ): Promise<ActionResult> {
   return act(async (workspaceId) => {
     const parsed = z.enum(PIPELINE_STAGES).parse(stage);
-    const prospect = await prisma.prospect.findFirst({
-      where: { id: prospectId, workspaceId },
-      include: { business: { select: { name: true } } },
-    });
-    if (!prospect) throw toAppError(new Error("Prospect not found."));
-
-    // Record when a meeting actually happened, so the build gate can tell
-    // "we spoke" from "we guessed". Changing the stage does NOT start a build,
-    // generate a brief, draft a message or call any provider - this action
-    // writes one column and logs it, and a test asserts that.
-    const meetingAt =
-      parsed === "meeting-completed" && !prospect.meetingAt ? new Date() : prospect.meetingAt;
-
-    await prisma.prospect.update({
-      where: { id: prospectId },
-      data: { stage: parsed, meetingAt },
-    });
-    await logActivity({
-      workspaceId,
-      prospectId,
-      type: "prospect.stage-changed",
-      message: `Stage changed from ${prospect.stage} to ${parsed}.`,
-      meta: { from: prospect.stage, to: parsed },
-    });
-    await refreshSuggestedTask(workspaceId, prospectId);
+    await setProspectStage(workspaceId, prospectId, parsed);
     revalidatePath("/pipeline");
     revalidatePath(`/prospects/${prospectId}`);
     return undefined;

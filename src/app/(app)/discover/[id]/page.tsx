@@ -20,6 +20,7 @@ import {
   Th,
 } from "@/components/ui/primitives";
 import { RerunCampaign } from "@/components/features/RerunCampaign";
+import { campaignCostLabel } from "@/services/discovery";
 import { findBusinessDataProvider } from "@/providers/business-data";
 
 export const dynamic = "force-dynamic";
@@ -63,11 +64,18 @@ export default async function CampaignPage({ params }: PageProps<"/discover/[id]
             </Badge>
             {campaign.isMock ? <MockBadge /> : <Badge tone="neutral">{campaign.provider}</Badge>}
             <span className="text-[11.5px] text-ink-3">
-              Started {formatDateTime(campaign.startedAt ?? campaign.createdAt)}
+              {campaign.status === "draft"
+                ? `Not run yet. ${campaignCostLabel(campaign.provider)}.`
+                : `Started ${formatDateTime(campaign.startedAt ?? campaign.createdAt)}`}
             </span>
           </>
         }
-        actions={<RerunCampaign campaignId={campaign.id} />}
+        actions={
+          <RerunCampaign
+            campaignId={campaign.id}
+            label={campaign.status === "draft" ? "Run this search" : "Run again"}
+          />
+        }
       />
 
       {error ? (
@@ -94,8 +102,8 @@ export default async function CampaignPage({ params }: PageProps<"/discover/[id]
         />
         {campaign.prospects.length === 0 ? (
           <EmptyState
-            title="This campaign produced nothing"
-            body="Either the provider returned no matches, or everything it returned was already on file. Widen the filters and rerun."
+            title={campaign.status === "draft" ? "This search has not run yet" : "This campaign produced nothing"}
+            body={campaign.status === "draft" ? "Check the details above, then press Run this search. Nothing is fetched or spent until you do." : "Either the provider returned no matches, or everything it returned was already on file. Widen the filters and rerun."}
           />
         ) : (
           <Table>

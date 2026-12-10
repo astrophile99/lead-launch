@@ -149,7 +149,6 @@ export default async function SettingsPage({ searchParams }: PageProps<"/setting
         {tab === "claude" ? (
           <McpTokenCard
             status={ctx.guest ? { exists: false } : mcpToken}
-            endpoint={`${webhookBase}/api/mcp`}
             readOnly={ctx.role === "viewer"}
           />
         ) : null}

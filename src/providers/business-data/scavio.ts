@@ -85,6 +85,12 @@ export function scavioCreditsFor(targetCount: number): number {
   return Math.min(LAST_START / PAGE_SIZE + 1, Math.max(1, Math.ceil(targetCount / PAGE_SIZE)));
 }
 
+/**
+ * The most one campaign run can use, whatever its size: a run keeps paging
+ * past duplicates until it meets its target or the results end.
+ */
+export const SCAVIO_MAX_CREDITS_PER_RUN = LAST_START / PAGE_SIZE + 1;
+
 export class ScavioProvider implements BusinessDataProvider {
   readonly id = "scavio";
   readonly label = "Scavio (Google Maps)";

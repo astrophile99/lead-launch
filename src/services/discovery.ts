@@ -5,6 +5,7 @@ import { toJson } from "@/lib/json";
 import { startJob } from "@/lib/logger";
 import { dedupeKey, normaliseUrl } from "@/lib/utils";
 import { getBusinessDataProvider } from "@/providers/business-data";
+import { SCAVIO_MAX_CREDITS_PER_RUN, SCAVIO_USD_PER_CREDIT } from "@/providers/business-data/scavio";
 import type { BusinessRecord, DiscoveryQuery } from "@/types";
 import { logActivity, notify } from "./activity";
 import { auditMany } from "./audit";
@@ -86,6 +87,16 @@ export async function createCampaign(workspaceId: string, input: CampaignInput) 
       status: "draft",
     },
   });
+}
+
+/** What running a campaign could cost, in words a person can decide on. */
+export function campaignCostLabel(providerId: string): string {
+  if (providerId === "openstreetmap") return "Free (OpenStreetMap)";
+  if (providerId === "scavio") {
+    const usd = (SCAVIO_MAX_CREDITS_PER_RUN * SCAVIO_USD_PER_CREDIT).toFixed(2);
+    return `Up to ${SCAVIO_MAX_CREDITS_PER_RUN} Scavio credits (about $${usd})`;
+  }
+  return `Uses ${providerId}, which may be billed and has no price configured`;
 }
 
 export type CampaignProgress = {

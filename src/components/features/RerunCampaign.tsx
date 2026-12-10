@@ -5,7 +5,7 @@ import { useState, useTransition } from "react";
 import { rerunCampaignAction } from "@/app/actions";
 import { Button } from "@/components/ui/primitives";
 
-export function RerunCampaign({ campaignId }: { campaignId: string }) {
+export function RerunCampaign({ campaignId, label = "Run again" }: { campaignId: string; label?: string }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [note, setNote] = useState<string | null>(null);
@@ -29,7 +29,7 @@ export function RerunCampaign({ campaignId }: { campaignId: string }) {
           })
         }
       >
-        {pending ? "Running…" : "Run again"}
+        {pending ? "Running…" : label}
       </Button>
     </div>
   );

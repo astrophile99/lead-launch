@@ -107,11 +107,11 @@ function buildWhere(
     const q = f.q.trim();
     and.push({
       OR: [
-        { business: { name: { contains: q } } },
-        { business: { category: { contains: q } } },
-        { business: { area: { contains: q } } },
-        { business: { city: { contains: q } } },
-        { tags: { some: { tag: { name: { contains: q } } } } },
+        { business: { name: { contains: q, mode: "insensitive" } } },
+        { business: { category: { contains: q, mode: "insensitive" } } },
+        { business: { area: { contains: q, mode: "insensitive" } } },
+        { business: { city: { contains: q, mode: "insensitive" } } },
+        { tags: { some: { tag: { name: { contains: q, mode: "insensitive" } } } } },
       ],
     });
   }

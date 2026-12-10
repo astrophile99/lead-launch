@@ -12,11 +12,9 @@ const when = (iso: string | null) =>
 
 export function McpTokenCard({
   status,
-  endpoint,
   readOnly,
 }: {
   status: McpTokenStatus;
-  endpoint: string;
   readOnly: boolean;
 }) {
   const router = useRouter();
@@ -26,8 +24,10 @@ export function McpTokenCard({
   const [error, setError] = useState<{ message: string; remedy: string } | null>(null);
 
   const remove = "claude mcp remove lead-launch";
+  // The address this page was opened at, so it is right wherever it is hosted.
+  // Only read once a token exists, which is only ever in the browser.
   const add = token
-    ? `claude mcp add --transport http lead-launch ${endpoint} --header "Authorization: Bearer ${token}"`
+    ? `claude mcp add --transport http lead-launch ${window.location.origin}/api/mcp --header "Authorization: Bearer ${token}"`
     : "";
 
   function generate() {
@@ -62,7 +62,7 @@ export function McpTokenCard({
     <Panel>
       <PanelHeader
         title="Claude (MCP)"
-        hint="Lets Claude read your lead pool and write drafts into the Outreach queue. It cannot send, approve, build or spend: those stay with you."
+        hint="Lets Claude work your CRM: search and update prospects, move stages, manage tasks, research leads and write drafts. It cannot send, approve, build, delete or spend: those stay with you."
         actions={
           status.exists ? <Badge tone="ok">Token active</Badge> : <Badge tone="neutral">No token</Badge>
         }
@@ -81,7 +81,7 @@ export function McpTokenCard({
           <div className="flex flex-col gap-2">
             <InfoNote tone="warn">
               This is the only time the token is shown. Run the two commands below in a terminal now. Anyone with it can
-              read your leads and write drafts, so don&apos;t paste it into chats or commit it.
+              read and change your CRM, so don&apos;t paste it into chats or commit it.
             </InfoNote>
             {[remove, add].map((cmd, i) => (
               <div key={i} className="flex items-start gap-2">
