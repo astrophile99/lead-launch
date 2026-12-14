@@ -627,7 +627,7 @@ describe("secret handling", () => {
     // for the literal. Listed because it reads the same two public values and
     // is covered by the bound below; worth routing through appConfig the next
     // time the auth callback is touched.
-    "src/app/(auth)/callback/route.ts",
+    "src/app/auth/callback/route.ts",
   ];
 
   it("reads process.env only in the config module", () => {

@@ -45,6 +45,7 @@ export async function GET(request: Request) {
   }
 
   return NextResponse.redirect(
-    new URL(next.startsWith("/") ? next : "/", requestUrl.origin),
+    // Same-site paths only: a leading double slash would leave the app.
+    new URL(/^\/(?![/\\])/.test(next) ? next : "/", requestUrl.origin),
   );
 }
