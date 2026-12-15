@@ -26,8 +26,11 @@ import type {
  *     Message-ID the email carried, which is what a reply's In-Reply-To header
  *     quotes back, so replies can be matched to it later.
  *   - Plain text only: no HTML part, no images, no tracking pixel.
- *   - A List-Unsubscribe header on every message, besides the opt-out line in
- *     the body.
+ *   - No List-Unsubscribe header. The opt-out is the line in the body ("reply
+ *     no thanks"), answered by a person. The header made mail clients draw an
+ *     "Unsubscribe" button beside the sender, which turned a one-to-one email
+ *     into what looks like a newsletter. A reply-to opt-out is what CAN-SPAM,
+ *     PECR and the Spam Act ask for.
  *   - A failure that might have happened after the server took the message is
  *     reported as "check your Sent folder", never as "retry": a second attempt
  *     could deliver the same cold email twice.
@@ -112,8 +115,6 @@ export function buildMail(
     });
   }
 
-  const unsubscribe = `mailto:${s.fromAddress}?subject=${encodeURIComponent("unsubscribe")}`;
-
   return {
     from: s.fromName ? { name: s.fromName, address: s.fromAddress } : s.fromAddress,
     to,
@@ -125,7 +126,6 @@ export function buildMail(
       ? { inReplyTo: payload.thread.inReplyTo, references: payload.thread.references }
       : {}),
     ...(s.bccSelf ? { bcc: s.fromAddress } : {}),
-    headers: { "List-Unsubscribe": `<${unsubscribe}>` },
   };
 }
 

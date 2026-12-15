@@ -368,7 +368,7 @@ describe("Scavio places", () => {
 /* ----------------------------------------------------------------- smtp */
 
 describe("an outreach email on the wire", () => {
-  it("carries an unsubscribe header and threads a follow-up", () => {
+  it("carries no unsubscribe header and threads a follow-up", () => {
     const id = newMessageId("sam@northwind.example");
     expect(id).toMatch(/^<[^@]+@northwind\.example>$/);
     const mail = buildMail(
@@ -381,7 +381,8 @@ describe("an outreach email on the wire", () => {
       { fromAddress: "sam@northwind.example", fromName: "Sam", bccSelf: false },
       id,
     );
-    expect(mail.headers).toMatchObject({ "List-Unsubscribe": "<mailto:sam@northwind.example?subject=unsubscribe>" });
+    // A one-to-one email: no header that makes a mail client draw "Unsubscribe".
+    expect(mail.headers).toBeUndefined();
     expect(mail.inReplyTo).toBe("<first@northwind.example>");
     expect(mail.text).toBe("Hi there,\n\nFollowing up.");
     expect(mail.bcc).toBeUndefined();
